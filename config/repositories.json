@@ -1,0 +1,16 @@
+{
+  "owner": "unduguvero",
+  "ssh_alias": "github-unduguvero",
+  "workspace_root": "/home/mianni/Projects/unduguvero",
+  "management_root": "/home/mianni/Projects/unduguvero-workspace",
+  "repositories": [
+    "uvse",
+    "uvse-api",
+    "uvse-web",
+    "uvse-mobile",
+    "uvse-nativekit",
+    "uvse-surfacekit",
+    "uvse-design-tokens",
+    "unduguvero-workspace"
+  ]
+}

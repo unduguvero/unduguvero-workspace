@@ -1,0 +1,30 @@
+name: Workspace root configuration CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: Validate shell syntax
+        run: |
+          for script in scripts/*.sh root-files/scripts/*.sh; do
+            [[ -f "$script" ]] && bash -n "$script"
+          done
+      - name: Validate JSON and VS Code JSON
+        run: |
+          python3 -m json.tool config/repositories.json >/dev/null
+          python3 -m json.tool config/root-files-manifest.json >/dev/null
+          python3 -m json.tool root-files/unduguvero.code-workspace >/dev/null
+      - name: Run Python and restoration tests
+        run: |
+          python3 -m unittest discover -s tests -v
+          bash scripts/test-restore-root-config.sh
