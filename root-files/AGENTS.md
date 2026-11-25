@@ -1,6 +1,6 @@
 # Undugu Vero workspace agent contract
 
-**Workspace:** `/home/mianni/Projects/unduguvero`. These rules coordinate seven independent Git repositories; repository-local `AGENTS.md` files supply the technical details and take precedence within their repository.
+**Workspace:** the parent directory containing the seven product repositories. These rules coordinate independent Git repositories; repository-local `AGENTS.md` files supply the technical details and take precedence within their repository.
 
 ## Repositories and ownership
 
@@ -43,9 +43,10 @@ Do not restore the retired generic `surfacekit` root or deprecated `undugufcms` 
 
 ## Canonical workspace configuration
 
-`unduguvero-workspace` is the sibling repository that owns parent
-configuration, restoration, bootstrap, repository audits, synchronization and
-workspace governance. `uvse` remains the authority for product documentation,
-implementation planning and readiness evidence.
-
-The templates under `uvse/tooling/workspace/` are the canonical parent-workspace source. Inspect existing local files before applying a template, preserve user settings and verify exact template parity after synchronization. Do not initialize a Git repository at the workspace root.
+The sibling `unduguvero-workspace` repository is the sole canonical authority
+for parent configuration, restoration, bootstrap, repository audits,
+synchronization, graph management and workspace governance. Its `root-files/`
+tree and `config/root-files-manifest.json` define the approved parent files.
+`uvse` remains authoritative for product documentation, implementation planning
+and readiness evidence. Inspect local files before synchronization and never
+initialize a Git repository at the product workspace parent.

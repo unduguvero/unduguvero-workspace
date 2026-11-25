@@ -5,6 +5,16 @@
     "unduguvero.code-workspace",
     "README.md",
     ".gitignore",
-    ".editorconfig"
+    ".editorconfig",
+    ".agents/skills/community-role-matrix/SKILL.md",
+    ".agents/skills/domain-api-contracts/SKILL.md",
+    ".agents/skills/finance-ledger/SKILL.md",
+    ".agents/skills/graph-impact/SKILL.md",
+    ".agents/skills/mobile-device/SKILL.md",
+    ".agents/skills/onboarding-legal-avatar/SKILL.md",
+    ".agents/skills/production-readiness/SKILL.md",
+    ".agents/skills/provider-callbacks/SKILL.md",
+    ".agents/skills/repo-audit/SKILL.md",
+    ".agents/skills/web-auth-bff/SKILL.md"
   ]
 }

@@ -1,8 +1,8 @@
 {
   "owner": "unduguvero",
   "ssh_alias": "github-unduguvero",
-  "workspace_root": "/home/mianni/Projects/unduguvero",
-  "management_root": "/home/mianni/Projects/unduguvero-workspace",
+  "workspace_root": "../unduguvero",
+  "management_root": ".",
   "repositories": [
     "uvse",
     "uvse-api",

@@ -24,7 +24,42 @@ jobs:
           python3 -m json.tool config/repositories.json >/dev/null
           python3 -m json.tool config/root-files-manifest.json >/dev/null
           python3 -m json.tool root-files/unduguvero.code-workspace >/dev/null
+      - name: Validate canonical manifests and tracked-file exclusions
+        run: |
+          python3 - <<'PY'
+          import json
+          import subprocess
+          from pathlib import Path, PurePosixPath
+
+          with open("config/repositories.json", encoding="utf-8") as stream:
+              repositories = json.load(stream)
+          assert repositories["owner"] == "unduguvero"
+          assert repositories["ssh_alias"] == "github-unduguvero"
+          assert len(repositories["repositories"]) == 8
+          assert "unduguvero-workspace" in repositories["repositories"]
+
+          with open("config/root-files-manifest.json", encoding="utf-8") as stream:
+              manifest = json.load(stream)
+          files = manifest["files"]
+          assert len(files) == len(set(files))
+          for name in files:
+              path = PurePosixPath(name)
+              assert not path.is_absolute() and ".." not in path.parts
+              assert Path("root-files", *path.parts).is_file()
+
+          tracked = subprocess.run(["git", "ls-files", "-z"], check=True, capture_output=True).stdout
+          index_entries = subprocess.run(["git", "ls-files", "--stage"], check=True, capture_output=True, text=True).stdout
+          assert not Path(".gitmodules").exists()
+          assert not any(line.startswith("160000 ") for line in index_entries.splitlines()), "Git submodules are not allowed"
+          forbidden_parts = {"_local", "_references", "node_modules", ".venv", "screenshots", "keystores"}
+          for item in tracked.decode().split("\0"):
+              if not item:
+                  continue
+              path = PurePosixPath(item)
+              assert not forbidden_parts.intersection(path.parts), f"Forbidden tracked path: {item}"
+              assert not path.name.startswith(".env") and path.name != "credentials.json"
+              assert path.suffix.lower() not in {".jks", ".keystore", ".p12", ".pfx", ".pem", ".key", ".apk", ".aab"}
+          PY
       - name: Run Python and restoration tests
         run: |
-          python3 -m unittest discover -s tests -v
-          bash scripts/test-restore-root-config.sh
+          make test

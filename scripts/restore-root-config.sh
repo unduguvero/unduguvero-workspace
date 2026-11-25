@@ -2,7 +2,8 @@
 set -Eeuo pipefail
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
-requested_root="${UNDUGUVERO_WORKSPACE_ROOT:-/home/mianni/Projects/unduguvero}"
+requested_root="${UNDUGUVERO_WORKSPACE_ROOT:-$(dirname -- "$repo_root")/unduguvero}"
+manifest="$repo_root/config/root-files-manifest.json"
 mode=--check
 
 while (($#)); do
@@ -11,7 +12,10 @@ while (($#)); do
     --workspace-root)
       (($# >= 2)) || { echo "Missing value for --workspace-root" >&2; exit 2; }
       requested_root="$2"; shift 2 ;;
-    *) echo "Usage: scripts/restore-root-config.sh [--check|--apply] [--workspace-root PATH]" >&2; exit 2 ;;
+    --manifest)
+      (($# >= 2)) || { echo "Missing value for --manifest" >&2; exit 2; }
+      manifest="$2"; shift 2 ;;
+    *) echo "Usage: scripts/restore-root-config.sh [--check|--apply] [--workspace-root PATH] [--manifest PATH]" >&2; exit 2 ;;
   esac
 done
 
@@ -21,14 +25,37 @@ root_lexical="$(realpath -m -s -- "$requested_root")"
 workspace_root="$(realpath -e -- "$requested_root")"
 [[ "$root_lexical" == "$workspace_root" ]] || { echo "Workspace root contains a symlink; refusing it." >&2; exit 1; }
 [[ ! -e "$workspace_root/.git" && ! -L "$workspace_root/.git" ]] || { echo "Workspace root is a Git checkout; refusing product-root writes." >&2; exit 1; }
+if enclosing_repo="$(git -C "$workspace_root" rev-parse --show-toplevel 2>/dev/null)"; then
+  echo "Workspace root is inside a Git checkout ($enclosing_repo); refusing writes." >&2
+  exit 1
+fi
 
-manifest="$repo_root/config/root-files-manifest.json"
-python3 -m json.tool "$manifest" >/dev/null || exit 1
-mapfile -t files < <(python3 - "$manifest" <<'PY'
-import json, sys
-print(*json.load(open(sys.argv[1]))["files"], sep="\n")
+manifest_files="$(python3 - "$manifest" <<'PY'
+import json
+import sys
+from pathlib import PurePosixPath
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as source:
+        manifest = json.load(source)
+except (OSError, json.JSONDecodeError):
+    sys.exit(1)
+
+files = manifest.get("files") if isinstance(manifest, dict) else None
+if not isinstance(files, list) or not files:
+    sys.exit(1)
+for item in files:
+    if not isinstance(item, str):
+        sys.exit(1)
+    path = PurePosixPath(item)
+    if path.is_absolute() or "\\" in item or any(ord(char) < 32 or ord(char) == 127 for char in item) or any(part in {"", ".", ".."} for part in item.split("/")):
+        sys.exit(1)
+if len(set(files)) != len(files):
+    sys.exit(1)
+print(*files, sep="\n")
 PY
-) || exit 1
+)" || { echo "Root-files manifest is malformed or contains unsafe paths." >&2; exit 1; }
+mapfile -t files <<<"$manifest_files"
 
 failed=0
 pending=()

@@ -2,7 +2,7 @@ SHELL := /bin/bash
 .SHELLFLAGS := -euo pipefail -c
 .DEFAULT_GOAL := help
 ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
-WORKSPACE_ROOT ?= /home/mianni/Projects/unduguvero
+WORKSPACE_ROOT ?= $(abspath $(ROOT)/../unduguvero)
 
 .PHONY: help test restore-check restore-apply workspace-audit-offline workspace-audit-fetch workspace-isolation-check workspace-sync-check bootstrap
 

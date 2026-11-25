@@ -1,7 +1,8 @@
 # Undugu Vero Workspace Management
 
-Canonical configuration and governance for the sibling `/home/mianni/Projects/unduguvero`
-workspace. This repository manages independent checkouts; it is not a monorepo.
+Canonical configuration and governance for the sibling `unduguvero` product
+workspace. Set `WORKSPACE_ROOT` when the product workspace is not at `../unduguvero`.
+This repository manages independent checkouts; it is not a monorepo.
 
 ## Safe commands
 

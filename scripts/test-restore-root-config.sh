@@ -2,25 +2,25 @@
 set -Eeuo pipefail
 tmp="$(mktemp -d)"
 trap 'rm -rf -- "$tmp"' EXIT
-repo="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+management_repo="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 
 test_missing() {
   local root="$tmp/missing"; mkdir -p "$root"
-  if "$repo/scripts/restore-root-config.sh" --check --workspace-root "$root" >/dev/null 2>&1; then return 1; fi
-  "$repo/scripts/restore-root-config.sh" --apply --workspace-root "$root" >/dev/null
-  cmp -s "$repo/root-files/AGENTS.md" "$root/AGENTS.md"
+  if "$management_repo/scripts/restore-root-config.sh" --check --workspace-root "$root" >/dev/null 2>&1; then return 1; fi
+  "$management_repo/scripts/restore-root-config.sh" --apply --workspace-root "$root" >/dev/null
+  cmp -s "$management_repo/root-files/AGENTS.md" "$root/AGENTS.md"
 }
 
 test_identical() {
   local root="$tmp/identical"; mkdir -p "$root"
-  "$repo/scripts/restore-root-config.sh" --apply --workspace-root "$root" >/dev/null
-  "$repo/scripts/restore-root-config.sh" --check --workspace-root "$root" >/dev/null
+  "$management_repo/scripts/restore-root-config.sh" --apply --workspace-root "$root" >/dev/null
+  "$management_repo/scripts/restore-root-config.sh" --check --workspace-root "$root" >/dev/null
 }
 
 test_conflict_atomic() {
   local root="$tmp/conflict"; mkdir -p "$root"
   printf 'private local content\n' >"$root/AGENTS.md"
-  if "$repo/scripts/restore-root-config.sh" --apply --workspace-root "$root" >/dev/null 2>&1; then return 1; fi
+  if "$management_repo/scripts/restore-root-config.sh" --apply --workspace-root "$root" >/dev/null 2>&1; then return 1; fi
   grep -Fxq 'private local content' "$root/AGENTS.md"
   [[ ! -e "$root/Makefile" ]]
 }
@@ -28,32 +28,51 @@ test_conflict_atomic() {
 test_symlinks() {
   local root="$tmp/symlink"; mkdir -p "$root" "$tmp/external"
   ln -s "$tmp/external" "$root/Makefile"
-  if "$repo/scripts/restore-root-config.sh" --apply --workspace-root "$root" >/dev/null 2>&1; then return 1; fi
+  if "$management_repo/scripts/restore-root-config.sh" --apply --workspace-root "$root" >/dev/null 2>&1; then return 1; fi
   [[ -L "$root/Makefile" ]]
 }
 
 test_nested_git() {
-  local root="$tmp/nested"; mkdir -p "$root/uvse/.git"
-  "$repo/scripts/restore-root-config.sh" --apply --workspace-root "$root" >/dev/null
+  local root="$tmp/nested"
+  local repo
+  for repo in uvse uvse-api uvse-web uvse-mobile uvse-nativekit uvse-surfacekit uvse-design-tokens; do
+    mkdir -p "$root/$repo/.git"
+  done
+  "$management_repo/scripts/restore-root-config.sh" --apply --workspace-root "$root" >/dev/null
   [[ -f "$root/AGENTS.md" ]]
-  [[ ! -e "$root/uvse/AGENTS.md" ]]
+  for repo in uvse uvse-api uvse-web uvse-mobile uvse-nativekit uvse-surfacekit uvse-design-tokens; do
+    [[ -z "$(find "$root/$repo" -type f -print -quit)" ]]
+  done
 }
 
 test_parent_git() {
   local root="$tmp/parent"; mkdir -p "$root/.git"
-  if "$repo/scripts/restore-root-config.sh" --check --workspace-root "$root" >/dev/null 2>&1; then return 1; fi
+  if "$management_repo/scripts/restore-root-config.sh" --check --workspace-root "$root" >/dev/null 2>&1; then return 1; fi
+}
+
+test_inside_git_checkout() {
+  local repository="$tmp/enclosing-repo" root="$tmp/enclosing-repo/workspace"
+  mkdir -p "$root"
+  git -C "$repository" init -q
+  if "$management_repo/scripts/restore-root-config.sh" --apply --workspace-root "$root" >/dev/null 2>&1; then return 1; fi
+  [[ ! -e "$root/AGENTS.md" ]]
 }
 
 test_malformed() {
-  local saved="$repo/config/root-files-manifest.json"
-  local backup="$tmp/root-files-manifest.json"
-  cp "$saved" "$backup"
-  printf '{malformed\n' >"$saved"
-  if "$repo/scripts/restore-root-config.sh" --check --workspace-root "$tmp" >/dev/null 2>&1; then
-    cp "$backup" "$saved"
+  local manifest="$tmp/malformed.json"
+  printf '{malformed\n' >"$manifest"
+  if "$management_repo/scripts/restore-root-config.sh" --check --workspace-root "$tmp" --manifest "$manifest" >/dev/null 2>&1; then
     return 1
   fi
-  cp "$backup" "$saved"
+}
+
+test_unsafe_manifest() {
+  local manifest="$tmp/unsafe.json"
+  printf '{"files":["../private.env"]}\n' >"$manifest"
+  if "$management_repo/scripts/restore-root-config.sh" --apply --workspace-root "$tmp" --manifest "$manifest" >/dev/null 2>&1; then
+    return 1
+  fi
+  [[ ! -e "$tmp/private.env" ]]
 }
 
 test_missing
@@ -62,5 +81,7 @@ test_conflict_atomic
 test_symlinks
 test_nested_git
 test_parent_git
+test_inside_git_checkout
 test_malformed
+test_unsafe_manifest
 echo "Restore-root-config tests: PASS"

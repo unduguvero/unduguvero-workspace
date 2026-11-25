@@ -15,11 +15,13 @@ TOKENS_DIR := $(ROOT)/uvse-design-tokens
 HUB_DIR := $(ROOT)/uvse
 SOURCE_REPOS := uvse-api uvse-design-tokens uvse-mobile uvse-nativekit uvse-surfacekit uvse-web
 ALL_REPOS := $(SOURCE_REPOS) uvse
+AUTH_REPOS := $(ALL_REPOS) unduguvero-workspace
+GRAPH_REPOS := $(AUTH_REPOS)
 REPO ?= uvse-api
 WORKSPACE_NODE := 24.22.3
 WORKSPACE_PNPM := fnm exec --using=$(WORKSPACE_NODE) -- corepack pnpm
-ANDROID := UVSE_WORKSPACE_ROOT="$(ROOT)" bash "$(ROOT)/_local/scripts/android-device.sh"
 MANAGEMENT_DIR := $(abspath $(ROOT)/../unduguvero-workspace)
+ANDROID := UVSE_WORKSPACE_ROOT="$(ROOT)" bash "$(MANAGEMENT_DIR)/root-files/scripts/android-device.sh"
 
 .PHONY: help doctor workspace-doctor auth-check workspace-config-check workspace-stale-check workspace-restore-check workspace-restore-apply workspace-audit-offline workspace-audit-fetch workspace-isolation-check workspace-sync-check status workspace-status workspace-fetch api api-check api-test verify-api verify-api-pg web web-check verify-web client admin mobile-check verify-mobile nativekit nativekit-build nativekit-check verify-nativekit verify-surfacekit verify-tokens verify-all-safe android-doctor android-devices android-reverse android-prebuild-client android-prebuild-admin android-client android-admin android-apk-client android-apk-admin metro-client metro-admin screenshot git-status graph-register graph-check graph-update graph-impact docs-check readiness-report
 
@@ -29,10 +31,14 @@ help:
 	  '' \
 	  'WORKSPACE' \
 	  '  make workspace-status          Local branch, SHA, tracking and toolchain pins; no fetch' \
-	  '  make workspace-doctor          Check seven checkouts, local Node/pnpm pins and shared storage' \
-	  '  make auth-check                Verify gh-unduguvero account and all seven repositories' \
-	  '  make workspace-config-check    Compare parent files with canonical uvse templates' \
+	  '  make workspace-doctor          Check seven product checkouts, the management sibling and toolchain pins' \
+	  '  make auth-check                Verify gh-unduguvero account and all eight repositories' \
+	  '  make workspace-config-check    Compare parent files with unduguvero-workspace root-files' \
 	  '  make workspace-stale-check     Scan active config and private scripts; print paths only' \
+	  '  make workspace-restore-check  Check missing/conflicting approved root files' \
+	  '  make workspace-restore-apply  Restore only missing approved root files' \
+	  '  make workspace-audit-offline Local-only eight-repository audit' \
+	  '  make workspace-isolation-check Report GitHub and local resource conflicts' \
 	  '  make workspace-fetch CONFIRM_FETCH=yes  Fetch refs only; no pull, merge or reset' \
 	  '  make graph-check               Show registered active repositories and graph freshness' \
 	  '  make graph-register            Register current checkouts; retain unrelated graph entries' \
@@ -70,7 +76,7 @@ doctor:
 	@printf 'workspace_pnpm='; fnm exec --using=$(WORKSPACE_NODE) -- corepack pnpm --version
 	@printf 'corepack='; fnm exec --using=$(WORKSPACE_NODE) -- corepack --version
 	@uv --version
-	@bash '$(ROOT)/_local/scripts/android-device.sh' doctor
+	@$(ANDROID) doctor
 
 workspace-doctor:
 	@set -e
@@ -95,6 +101,8 @@ workspace-doctor:
 	    printf '[OK] %s Python repository\n' "$$repo"
 	  fi
 	done
+	[[ -d '$(MANAGEMENT_DIR)/.git' || -f '$(MANAGEMENT_DIR)/.git' ]] || { echo 'Missing sibling unduguvero-workspace checkout'; exit 2; }
+	printf '[OK] unduguvero-workspace management sibling: %s\n' '$(MANAGEMENT_DIR)'
 	@printf '[OK] shared local storage: %s\n' "$$(readlink -f '$(ROOT)/_local')"
 
 auth-check:
@@ -103,14 +111,14 @@ auth-check:
 	account="$$(gh-unduguvero api user --jq .login)"
 	[[ "$$account" == 'unduguvero' ]] || { echo 'Refusing non-Undugu Vero GitHub identity'; exit 2; }
 	printf 'GitHub account: %s\n' "$$account"
-	for repo in $(ALL_REPOS); do
+	for repo in $(AUTH_REPOS); do
 	  name="$$(gh-unduguvero repo view "unduguvero/$$repo" --json nameWithOwner --jq .nameWithOwner)"
 	  [[ "$$name" == "unduguvero/$$repo" ]] || { echo "Repository access mismatch: $$repo"; exit 2; }
 	  printf '[OK] %s\n' "$$name"
 	done
 
 workspace-config-check:
-	python3 '$(MANAGEMENT_DIR)/scripts/workspace_config_audit.py' check-sync --workspace-root '$(ROOT)' --template-dir '$(MANAGEMENT_DIR)/root-files'
+	python3 '$(MANAGEMENT_DIR)/scripts/workspace_config_audit.py' check-sync --workspace-root '$(ROOT)' --template-dir '$(MANAGEMENT_DIR)/root-files' --manifest '$(MANAGEMENT_DIR)/config/root-files-manifest.json'
 
 workspace-stale-check:
 	python3 '$(MANAGEMENT_DIR)/scripts/workspace_config_audit.py' stale-refs --workspace-root '$(ROOT)'
@@ -135,8 +143,8 @@ workspace-sync-check:
 
 workspace-status:
 	@set -e
-	for repo in $(ALL_REPOS); do
-	  path="$(ROOT)/$$repo"
+	for repo in $(AUTH_REPOS); do
+	  if [[ "$$repo" == unduguvero-workspace ]]; then path="$(MANAGEMENT_DIR)"; else path="$(ROOT)/$$repo"; fi
 	  printf '\n== %s ==\n' "$$repo"
 	  if [[ ! -e "$$path/.git" ]]; then printf '[MISSING] %s\n' "$$path"; continue; fi
 	  git -C "$$path" status --short --branch
@@ -187,8 +195,8 @@ workspace-status:
 workspace-fetch:
 	@test "$${CONFIRM_FETCH:-}" = yes || { echo 'Set CONFIRM_FETCH=yes to fetch origin refs. No branch will be changed.'; exit 2; }
 	@set -e
-	for repo in $(ALL_REPOS); do
-	  path="$(ROOT)/$$repo"
+	for repo in $(AUTH_REPOS); do
+	  if [[ "$$repo" == unduguvero-workspace ]]; then path="$(MANAGEMENT_DIR)"; else path="$(ROOT)/$$repo"; fi
 	  [[ -e "$$path/.git" ]] || { printf '[SKIP] missing %s\n' "$$repo"; continue; }
 	  printf '\n== fetch %s ==\n' "$$repo"
 	  git -C "$$path" fetch origin
@@ -338,16 +346,18 @@ git-status: workspace-status
 graph-register:
 	@command -v code-review-graph >/dev/null || { echo 'Missing code-review-graph'; exit 2; }
 	@set -e
-	for repo in $(ALL_REPOS); do
+	for repo in $(GRAPH_REPOS); do
 	  path="$(ROOT)/$$repo"
+	  if [[ "$$repo" == unduguvero-workspace ]]; then path="$(MANAGEMENT_DIR)"; fi
 	  [[ -d "$$path/.git" || -f "$$path/.git" ]] || { printf '[SKIP] no checkout: %s\n' "$$repo"; continue; }
 	  if code-review-graph repos | grep -Fq "$$path"; then printf '[OK] registered replacement %s\n' "$$repo"; else code-review-graph register "$$path" --alias "$$repo"; fi
 	done
-	for repo in $(ALL_REPOS); do
+	for repo in $(GRAPH_REPOS); do
 	  path="$(ROOT)/$$repo"
+	  if [[ "$$repo" == unduguvero-workspace ]]; then path="$(MANAGEMENT_DIR)"; fi
 	  code-review-graph repos | grep -Fq "$$path" || { echo "Replacement registration missing: $$repo"; exit 2; }
 	done
-	legacy_root="/home/mianni/Projects/undugu-vero"
+	legacy_root="$${UNDUGUVERO_LEGACY_WORKSPACE_ROOT:-$(abspath $(ROOT)/../undugu-vero)}"
 	for repo in $(ALL_REPOS); do
 	  old_path="$$legacy_root/$$repo"
 	  if code-review-graph repos | grep -Fq "$$old_path"; then code-review-graph unregister "$$old_path"; printf '[REMOVED] obsolete UVSE path %s\n' "$$old_path"; fi
@@ -359,8 +369,9 @@ graph-check:
 	@code-review-graph --version
 	@code-review-graph repos
 	@set -e
-	for repo in $(ALL_REPOS); do
+	for repo in $(GRAPH_REPOS); do
 	  path="$(ROOT)/$$repo"
+	  if [[ "$$repo" == unduguvero-workspace ]]; then path="$(MANAGEMENT_DIR)"; fi
 	  printf '\n== graph %s ==\n' "$$repo"
 	  if [[ -f "$$path/.code-review-graph/graph.db" ]]; then code-review-graph status --repo "$$path"; else printf '[MISSING] run make graph-update REPO=%s\n' "$$repo"; fi
 	done
@@ -368,10 +379,11 @@ graph-check:
 graph-update:
 	@command -v code-review-graph >/dev/null || { echo 'code-review-graph is not installed'; exit 2; }
 	@set -e
-	if [[ "$(REPO)" == all ]]; then repos="$(ALL_REPOS)"; else repos="$(REPO)"; fi
+	if [[ "$(REPO)" == all ]]; then repos="$(GRAPH_REPOS)"; else repos="$(REPO)"; fi
 	for repo in $$repos; do
-	  case " $(ALL_REPOS) " in *" $$repo "*) ;; *) echo "Unknown active repository: $$repo"; exit 2;; esac
+	  case " $(GRAPH_REPOS) " in *" $$repo "*) ;; *) echo "Unknown active repository: $$repo"; exit 2;; esac
 	  path="$(ROOT)/$$repo"
+	  if [[ "$$repo" == unduguvero-workspace ]]; then path="$(MANAGEMENT_DIR)"; fi
 	  [[ -d "$$path/.git" || -f "$$path/.git" ]] || { echo "Missing checkout: $$path"; exit 2; }
 	  printf '\n== update graph %s ==\n' "$$repo"
 	  if [[ -f "$$path/.code-review-graph/graph.db" ]]; then code-review-graph update --repo "$$path"; else code-review-graph build --repo "$$path"; fi
@@ -379,8 +391,8 @@ graph-update:
 
 graph-impact:
 	@command -v code-review-graph >/dev/null || { echo 'code-review-graph is not installed'; exit 2; }
-	@case " $(ALL_REPOS) " in *" $(REPO) "*) ;; *) echo "Unknown active repository: $(REPO)"; exit 2;; esac
-	@code-review-graph detect-changes --repo "$(ROOT)/$(REPO)" --brief
+	@case " $(GRAPH_REPOS) " in *" $(REPO) "*) ;; *) echo "Unknown active repository: $(REPO)"; exit 2;; esac
+	@repo_path="$(ROOT)/$(REPO)"; [[ "$(REPO)" != unduguvero-workspace ]] || repo_path="$(MANAGEMENT_DIR)"; code-review-graph detect-changes --repo "$$repo_path" --brief
 
 docs-check:
 	@test -f '$(HUB_DIR)/tooling/workspace/check_docs.py' || { echo 'Missing uvse workspace documentation checker'; exit 2; }

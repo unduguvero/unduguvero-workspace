@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-workspace_root="${UNDUGUVERO_WORKSPACE_ROOT:-/home/mianni/Projects/unduguvero}"
+repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+workspace_root="${UNDUGUVERO_WORKSPACE_ROOT:-$(dirname -- "$repo_root")/unduguvero}"
 export GIT_PAGER=cat GH_PAGER=cat GIT_TERMINAL_PROMPT=0
 failed=0
 
@@ -16,8 +17,8 @@ else
   echo "[FAIL] gh-unduguvero unavailable"; failed=1
 fi
 
-for repo in uvse uvse-api uvse-web uvse-mobile uvse-nativekit uvse-surfacekit uvse-design-tokens; do
-  path="$workspace_root/$repo"
+for repo in uvse uvse-api uvse-web uvse-mobile uvse-nativekit uvse-surfacekit uvse-design-tokens unduguvero-workspace; do
+  if [[ "$repo" == unduguvero-workspace ]]; then path="$repo_root"; else path="$workspace_root/$repo"; fi
   [[ -d "$path/.git" || -f "$path/.git" ]] || { echo "[MISSING] $repo"; continue; }
   name="$(git -C "$path" config user.name 2>/dev/null || true)"
   email="$(git -C "$path" config user.email 2>/dev/null || true)"

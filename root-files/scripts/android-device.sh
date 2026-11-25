@@ -27,7 +27,7 @@ find_workspace_root(){
 }
 ROOT="$(find_workspace_root)"
 MOBILE="$ROOT/uvse-mobile"
-STATE="${XDG_STATE_HOME:-$HOME/.local/state}/undugu-vero/android"
+STATE="${XDG_STATE_HOME:-$HOME/.local/state}/unduguvero/android"
 mkdir -p "$STATE"
 NODE_VERSION="$(tr -d '\r\n' < "$MOBILE/.nvmrc")"
 node24(){
@@ -77,7 +77,7 @@ reverse(){
   for port in "$@"; do adb -s "$id" reverse "tcp:$port" "tcp:$port"; done
 }
 usage(){ cat <<'HELP'
-Usage: bash _local/scripts/android-device.sh <command> [args]
+Usage: bash <management-repo>/root-files/scripts/android-device.sh <command> [args]
   doctor                  Check Java / Android SDK paths / ADB and handset
   devices                 List device transports and select the target
   reverse                 ADB reverse UVSE Metro/API ports (no firewall changes)
@@ -190,8 +190,8 @@ build_install(){
     fail "ADB install returned but $pkg was not found on the device. Inspect Android package ID / logs."
   fi
   log "Installed: $pkg"
-  log "To serve its JS bundle: bash _local/scripts/android-device.sh metro-$app"
-  log "In a second terminal after Metro is ready: bash _local/scripts/android-device.sh launch $app"
+  log "To serve its JS bundle: bash ${BASH_SOURCE[0]} metro-$app"
+  log "In a second terminal after Metro is ready: bash ${BASH_SOURCE[0]} launch $app"
   log "No Expo --device resolution was used. Android project remains in $dir/android/."
 }
 launch_app(){

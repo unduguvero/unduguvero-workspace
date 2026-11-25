@@ -227,7 +227,7 @@
       {
         "label": "Android: build and install Client",
         "type": "shell",
-        "command": "bash ../_local/scripts/android-device.sh client",
+        "command": "bash \"${workspaceFolder:uvse}/../unduguvero-workspace/root-files/scripts/android-device.sh\" client",
         "options": {
           "cwd": "${workspaceFolder:uvse}"
         },
@@ -236,7 +236,7 @@
       {
         "label": "Android: build and install Admin",
         "type": "shell",
-        "command": "bash ../_local/scripts/android-device.sh admin",
+        "command": "bash \"${workspaceFolder:uvse}/../unduguvero-workspace/root-files/scripts/android-device.sh\" admin",
         "options": {
           "cwd": "${workspaceFolder:uvse}"
         },

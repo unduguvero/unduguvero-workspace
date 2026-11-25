@@ -9,25 +9,18 @@ temporary snapshots and dated migration backups are excluded from the default sc
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
 from pathlib import Path
+from pathlib import PurePosixPath
 from typing import Iterable
 
 
-TEMPLATE_PAIRS = (
-    ("AGENTS.md", "AGENTS.md"),
-    ("Makefile", "Makefile"),
-    ("unduguvero.code-workspace", "unduguvero.code-workspace"),
-)
-LEGACY_TEMPLATE_PAIRS = (
-    ("AGENTS.example.md", "AGENTS.md"),
-    ("Makefile.example", "Makefile"),
-    ("unduguvero.code-workspace.example", "unduguvero.code-workspace"),
-)
+DEFAULT_MANIFEST = Path(__file__).resolve().parents[1] / "config" / "root-files-manifest.json"
 
 STALE_PATTERNS = {
-    "old_workspace": re.compile(r"/home/mianni/Projects/undugu-vero|~/Projects/undugu-vero"),
+    "old_workspace": re.compile(r"(?:/home/[^/\s]+/Projects|~/Projects)/undugu-vero"),
     "old_storage": re.compile(r"\.local/share/undugu-vero"),
     "old_owner_repo": re.compile(r"miannilisso/uvse(?:[-/]|\b)"),
     "old_ssh_alias": re.compile(r"github-uvse"),
@@ -53,21 +46,66 @@ EXCLUDED_LOCAL_PARTS = {
 }
 
 
-def template_mismatches(workspace_root: Path, template_dir: Path) -> list[str]:
-    """Return names of missing or different parent files without exposing content."""
+def _manifest_paths(manifest_path: Path) -> list[PurePosixPath]:
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise ValueError("manifest is unreadable or malformed") from error
+    files = manifest.get("files") if isinstance(manifest, dict) else None
+    if not isinstance(files, list) or not files or any(not isinstance(item, str) for item in files):
+        raise ValueError("manifest must contain a non-empty list of file paths")
+
+    paths: list[PurePosixPath] = []
+    for item in files:
+        path = PurePosixPath(item)
+        if (
+            path.is_absolute()
+            or "\\" in item
+            or any(ord(char) < 32 or ord(char) == 127 for char in item)
+            or any(part in {"", ".", ".."} for part in item.split("/"))
+        ):
+            raise ValueError("manifest contains an unsafe path")
+        paths.append(path)
+    if len(set(paths)) != len(paths):
+        raise ValueError("manifest contains duplicate paths")
+    return paths
+
+
+def _has_symlink_component(root: Path, relative: PurePosixPath) -> bool:
+    current = root
+    for part in relative.parts:
+        current /= part
+        if current.is_symlink():
+            return True
+    return False
+
+
+def template_mismatches(
+    workspace_root: Path,
+    template_dir: Path,
+    manifest_path: Path = DEFAULT_MANIFEST,
+) -> list[str]:
+    """Return allowlisted missing/different filenames, never file contents."""
     mismatches: list[str] = []
-    pairs = TEMPLATE_PAIRS
-    if not all((template_dir / name).is_file() for name, _ in TEMPLATE_PAIRS):
-        pairs = LEGACY_TEMPLATE_PAIRS
-    for template_name, local_name in pairs:
-        template = template_dir / template_name
-        local = workspace_root / local_name
-        if not template.is_file():
-            mismatches.append(f"{template_name} (template missing)")
+    try:
+        paths = _manifest_paths(manifest_path)
+    except ValueError:
+        return ["root-files-manifest.json (invalid or unreadable)"]
+
+    for relative in paths:
+        name = relative.as_posix()
+        template = template_dir.joinpath(*relative.parts)
+        local = workspace_root.joinpath(*relative.parts)
+        if _has_symlink_component(template_dir, relative):
+            mismatches.append(f"{name} (unsafe template path)")
+        elif not template.is_file():
+            mismatches.append(f"{name} (template missing)")
+        elif _has_symlink_component(workspace_root, relative):
+            mismatches.append(f"{name} (unsafe workspace path)")
         elif not local.is_file():
-            mismatches.append(f"{local_name} (workspace file missing)")
+            mismatches.append(f"{name} (workspace file missing)")
         elif template.read_bytes() != local.read_bytes():
-            mismatches.append(f"{local_name} (differs from template)")
+            mismatches.append(f"{name} (differs from template)")
     return mismatches
 
 
@@ -113,12 +151,12 @@ def active_reference_paths(workspace_root: Path) -> list[tuple[str, Path]]:
             if workflow.is_file() and workflow.suffix in {".yaml", ".yml"}:
                 add(workflow.relative_to(workspace_root).as_posix(), workflow)
 
-    template_dir = Path(__file__).resolve().parents[1] / "root-files"
-    for template in sorted(template_dir.glob("*")):
-        if not template.is_file():
-            continue
-        add(f"unduguvero-workspace/root-files/{template.name}", template)
-    add("unduguvero-workspace/root-files/README.md", template_dir / "README.md")
+    management_root = Path(__file__).resolve().parents[1]
+    for relative in _manifest_paths(DEFAULT_MANIFEST):
+        path = management_root / "root-files" / Path(*relative.parts)
+        add(f"unduguvero-workspace/root-files/{relative.as_posix()}", path)
+    for name in ("README.md",):
+        add(f"unduguvero-workspace/{name}", management_root / name)
 
     codex_config = Path.home() / ".codex" / "config.toml"
     add("~/.codex/config.toml", codex_config)
@@ -160,14 +198,6 @@ def stale_reference_matches(paths: Iterable[tuple[str, Path]]) -> list[str]:
         for line_number, line in enumerate(contents.splitlines(), start=1):
             for category, pattern in STALE_PATTERNS.items():
                 if pattern.search(line):
-                    # The workspace graph target deliberately unregisters this exact
-                    # former root after replacement registrations have been verified.
-                    if (
-                        category == "old_workspace"
-                        and label.endswith(("Makefile", "Makefile.example"))
-                        and "legacy_root=" in line
-                    ):
-                        continue
                     matches.append(f"{label}:{line_number} [{category}]")
     return matches
 
@@ -176,9 +206,10 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
 
-    sync = commands.add_parser("check-sync", help="compare parent files with canonical UVSE templates")
+    sync = commands.add_parser("check-sync", help="compare parent files with the management repository manifest")
     sync.add_argument("--workspace-root", type=Path, required=True)
-    sync.add_argument("--template-dir", type=Path, default=Path(__file__).resolve().parent)
+    sync.add_argument("--template-dir", type=Path, default=Path(__file__).resolve().parents[1] / "root-files")
+    sync.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
 
     stale = commands.add_parser("stale-refs", help="scan active configuration and report redacted matches")
     stale.add_argument("--workspace-root", type=Path)
@@ -189,12 +220,12 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     if args.command == "check-sync":
-        mismatches = template_mismatches(args.workspace_root, args.template_dir)
+        mismatches = template_mismatches(args.workspace_root, args.template_dir, args.manifest)
         if mismatches:
             for mismatch in mismatches:
                 print(f"Mismatch: {mismatch}")
             return 1
-        print(f"Workspace configuration matches canonical templates ({len(TEMPLATE_PAIRS)} files).")
+        print(f"Workspace configuration matches the canonical manifest ({len(_manifest_paths(args.manifest))} files).")
         return 0
 
     if args.paths:
