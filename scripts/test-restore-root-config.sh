@@ -45,6 +45,18 @@ test_nested_git() {
   done
 }
 
+test_manifest_cannot_write_into_nested_git_checkout() {
+  local fixture="$tmp/management-fixture" root="$tmp/nested-destination" manifest="$tmp/nested-destination.json"
+  mkdir -p "$fixture/scripts" "$fixture/root-files/uvse" "$root/uvse/.git"
+  cp -p "$management_repo/scripts/restore-root-config.sh" "$fixture/scripts/restore-root-config.sh"
+  printf 'canonical fixture\n' >"$fixture/root-files/uvse/README.md"
+  printf '{"files":["uvse/README.md"]}\n' >"$manifest"
+  if "$fixture/scripts/restore-root-config.sh" --apply --workspace-root "$root" --manifest "$manifest" >/dev/null 2>&1; then
+    return 1
+  fi
+  [[ ! -e "$root/uvse/README.md" ]]
+}
+
 test_parent_git() {
   local root="$tmp/parent"; mkdir -p "$root/.git"
   if "$management_repo/scripts/restore-root-config.sh" --check --workspace-root "$root" >/dev/null 2>&1; then return 1; fi
@@ -80,6 +92,7 @@ test_identical
 test_conflict_atomic
 test_symlinks
 test_nested_git
+test_manifest_cannot_write_into_nested_git_checkout
 test_parent_git
 test_inside_git_checkout
 test_malformed

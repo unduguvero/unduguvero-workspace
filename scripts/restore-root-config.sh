@@ -76,6 +76,10 @@ validate_destination() {
   final_index=$((${#components[@]} - 1))
   for index in "${!components[@]}"; do
     current="$current/${components[$index]}"
+    if ((index < final_index)) && { [[ -e "$current/.git" || -L "$current/.git" ]]; }; then
+      echo "Nested Git repository destination: $rel" >&2
+      return 1
+    fi
     [[ ! -L "$current" ]] || { echo "Symlink in destination path: $rel" >&2; return 1; }
     [[ ! -e "$current" ]] && continue
     if ((index == final_index)); then

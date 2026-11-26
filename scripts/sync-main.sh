@@ -88,15 +88,35 @@ for repo in "${repos[@]}"; do
   fetch="$(git -C "$path" remote get-url origin 2>/dev/null || true)"
   push="$(git -C "$path" remote get-url --push origin 2>/dev/null || true)"
   expected="git@github-unduguvero:unduguvero/$repo.git"
-  local_main="$(git -C "$path" rev-parse refs/heads/main 2>/dev/null || true)"
-  origin_main="$(git -C "$path" rev-parse refs/remotes/origin/main 2>/dev/null || true)"
+  local_main="$(git -C "$path" show-ref --verify --hash refs/heads/main 2>/dev/null || true)"
+  origin_main="$(git -C "$path" show-ref --verify --hash refs/remotes/origin/main 2>/dev/null || true)"
   reason=""
-  [[ "$branch" == main ]] || reason="current branch is $branch"
+  expected_root="$(realpath -e -- "$path" 2>/dev/null || true)"
+  actual_root="$(git -C "$path" rev-parse --show-toplevel 2>/dev/null || true)"
+  [[ -n "$expected_root" && "$actual_root" == "$expected_root" ]] || reason="repository root ownership mismatch"
+  [[ "$branch" == main ]] || reason="${reason:+$reason; }current branch is $branch"
   [[ -z "$dirty" ]] || reason="${reason:+$reason; }working tree is dirty"
   [[ "$fetch" == "$expected" && "$push" == "$expected" ]] || reason="${reason:+$reason; }fetch/push remotes are not canonical"
   [[ -n "$local_main" && -n "$origin_main" ]] || reason="${reason:+$reason; }local or cached origin main is unavailable"
   if [[ -n "$local_main" && -n "$origin_main" ]] && ! git -C "$path" merge-base --is-ancestor "$local_main" "$origin_main"; then
     reason="${reason:+$reason; }local main is ahead of or diverged from origin/main"
+  fi
+  unintegrated_branches=()
+  if [[ -n "$local_main" ]]; then
+    while read -r local_branch branch_tip; do
+      [[ "$local_branch" == main ]] && continue
+      if ! git -C "$path" merge-base --is-ancestor "$branch_tip" "$local_main"; then
+        unintegrated_branches+=("$local_branch")
+      fi
+    done < <(git -C "$path" for-each-ref --format='%(refname:short) %(objectname)' refs/heads)
+  fi
+  if ((${#unintegrated_branches[@]})); then
+    reason="${reason:+$reason; }unintegrated local commits on ${unintegrated_branches[*]}"
+  fi
+  worktree_count="$(git -C "$path" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p' | wc -l)"
+  printf '[INFO] %s registered worktree(s)\n' "$worktree_count"
+  if ((worktree_count > 1)); then
+    reason="${reason:+$reason; }linked worktree(s) require manual review"
   fi
   if [[ -n "$reason" ]]; then
     printf '[BLOCKED] %s: %s\n' "$repo" "$reason"

@@ -15,6 +15,13 @@ allowlist used by parity checks and guarded restoration.
 - Sanitized Android helper and graph management commands in the canonical
   parent Makefile.
 
+The repository audit records sanitized local and live GitHub governance data,
+including exact-main workflow jobs. The isolation check reads Compose and
+Docker metadata, configuration-derived port allocations, graph registrations
+and indexed SHAs, shared local storage, and existing Android/Gradle resource
+state. Both tools report unavailable evidence as `UNKNOWN` and avoid changing
+product services or repository branches.
+
 The parent Makefile delegates product documentation and readiness commands to
 UVSE. Its graph and workspace commands are sourced from this repository's
 canonical root Makefile; the product workspace continues to contain its seven
@@ -39,3 +46,35 @@ workspace migration evidence does not close product gates or change NO-GO.
 4. Run workspace management tests and parent parity/stale-reference checks.
 5. Change UVSE product documentation or evidence only when its own responsibility
    requires it. Historical migration evidence is not rewritten.
+
+## Verification
+
+Run `make test` from this management checkout. From the product workspace root,
+verify `auth-check`, `workspace-doctor`, `workspace-config-check`,
+`workspace-stale-check`, `workspace-restore-check`, `workspace-isolation-check`,
+`graph-check`, `docs-check` and `readiness-report`. Rendering readiness is not
+production acceptance.
+
+### 26 November 2026 verification snapshot
+
+The management suite passed 44 Python tests plus shell syntax, Python compile
+and restoration checks. Parent authentication, doctor, status, configuration,
+stale-reference, restoration, graph, documentation and readiness targets
+passed. Root configuration parity matched 16 files; stale scanning covered 83
+active configuration files. Documentation checks passed 43 tests and 33 local
+Markdown link scans. The isolation check passed 51 checks and confirmed the
+preserved `uvse_e2e` container/volume through Docker metadata only.
+
+The readiness renderer remains **NO-GO** with 16 product gates open. Online
+audit output is stored with mode `0600` under `~/.local/state/unduguvero`
+(UTC stamp `20261125T235320Z`): 82 passed, 3 failed and 20 unknown. Failures
+are the two intentionally dirty implementation worktrees and the management
+repository's GitHub default branch still being the feature branch; unknown
+results include unavailable branch-governance/combined-check evidence, three
+missing exact-main workflow results and the missing local management `main`.
+These are reported as unresolved, not successful.
+The read-only sync preflight blocked the dirty feature branches without
+changing them. The four unallocated listeners (53, 631, 5432, 6379) were left
+untouched. The existing management PR #1 remains open; local changes are not
+published, and no UVSE PR exists yet. PR #1's published `validate` check passed,
+but its review decision is unknown; the new local edits have no hosted CI result.

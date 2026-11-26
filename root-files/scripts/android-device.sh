@@ -28,7 +28,6 @@ find_workspace_root(){
 ROOT="$(find_workspace_root)"
 MOBILE="$ROOT/uvse-mobile"
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/unduguvero/android"
-mkdir -p "$STATE"
 NODE_VERSION="$(tr -d '\r\n' < "$MOBILE/.nvmrc")"
 node24(){
   if command -v fnm >/dev/null; then eval "$(fnm env --shell bash)"; fnm use "$NODE_VERSION" >/dev/null || fail "Install Node $NODE_VERSION via fnm first"; fi
@@ -117,7 +116,14 @@ doctor(){
     [[ -e "$path" ]] && log "Present: $path" || log "Missing: $path";
   done
   if command -v java >/dev/null; then java -version 2>&1 | head -n 3; fi
-  if command -v adb >/dev/null; then adb devices -l; adb mdns services || true; fi
+  if command -v adb >/dev/null; then
+    if command -v pgrep >/dev/null && pgrep -x adb >/dev/null 2>&1; then
+      adb devices -l
+      adb mdns services || true
+    else
+      log 'ADB server is stopped; doctor leaves it stopped.'
+    fi
+  fi
 }
 devices(){ adb devices -l; local id; id="$(serial)"; log "Selected $id";
   adb -s "$id" shell getprop ro.product.model
@@ -233,7 +239,7 @@ case "${1:-help}" in
   launch) [[ $# -eq 2 ]] || fail "Usage: $0 launch client|admin"; launch_app "$2";;
   apk-client) assemble_apk client;;apk-admin) assemble_apk admin;;
   install-apk) need adb;[[ $# -eq 2 && -f "$2" ]]||fail 'Supply a real APK file';id="$(serial)";adb -s "$id" install -r "$2";;
-  screenshot) id="$(serial)";f="$STATE/samsung-$(date '+%Y%m%d-%H%M%S').png";adb -s "$id" exec-out screencap -p > "$f";log "Screenshot stored locally: $f (may contain private info)";;
+  screenshot) id="$(serial)";mkdir -p "$STATE";f="$STATE/samsung-$(date '+%Y%m%d-%H%M%S').png";adb -s "$id" exec-out screencap -p > "$f";log "Screenshot stored locally: $f (may contain private info)";;
   logcat) id="$(serial)";log 'Device logs can contain private data; do not upload raw logs without redaction.';adb -s "$id" logcat -v time -s ReactNativeJS:V ReactNative:V Expo:V AndroidRuntime:E '*:S';;
   help|--help|-h) usage;; *) usage;fail "Unknown command: $1";;
 esac

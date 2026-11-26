@@ -19,6 +19,12 @@ jobs:
           for script in scripts/*.sh root-files/scripts/*.sh; do
             [[ -f "$script" ]] && bash -n "$script"
           done
+      - name: Validate executable shell entry points
+        run: |
+          for script in scripts/*.sh root-files/scripts/*.sh; do
+            [[ -f "$script" ]] || continue
+            test -x "$script" || { echo "Shell entry point is not executable: $script"; exit 1; }
+          done
       - name: Validate JSON and VS Code JSON
         run: |
           python3 -m json.tool config/repositories.json >/dev/null
@@ -35,8 +41,19 @@ jobs:
               repositories = json.load(stream)
           assert repositories["owner"] == "unduguvero"
           assert repositories["ssh_alias"] == "github-unduguvero"
-          assert len(repositories["repositories"]) == 8
-          assert "unduguvero-workspace" in repositories["repositories"]
+          expected_repositories = {
+              "uvse",
+              "uvse-api",
+              "uvse-web",
+              "uvse-mobile",
+              "uvse-nativekit",
+              "uvse-surfacekit",
+              "uvse-design-tokens",
+              "unduguvero-workspace",
+          }
+          assert set(repositories["repositories"]) == expected_repositories
+          assert len(repositories["repositories"]) == len(expected_repositories)
+          assert Path("AGENTS.md").is_file()
 
           with open("config/root-files-manifest.json", encoding="utf-8") as stream:
               manifest = json.load(stream)
