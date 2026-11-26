@@ -55,7 +55,7 @@ verify `auth-check`, `workspace-doctor`, `workspace-config-check`,
 `graph-check`, `docs-check` and `readiness-report`. Rendering readiness is not
 production acceptance.
 
-### 26 November 2026 verification snapshot
+### Verification snapshot before PR publication (UTC 25 November 2026, 23:53)
 
 The management suite passed 44 Python tests plus shell syntax, Python compile
 and restoration checks. Parent authentication, doctor, status, configuration,
@@ -75,6 +75,20 @@ missing exact-main workflow results and the missing local management `main`.
 These are reported as unresolved, not successful.
 The read-only sync preflight blocked the dirty feature branches without
 changing them. The four unallocated listeners (53, 631, 5432, 6379) were left
-untouched. The existing management PR #1 remains open; local changes are not
-published, and no UVSE PR exists yet. PR #1's published `validate` check passed,
-but its review decision is unknown; the new local edits have no hosted CI result.
+untouched. At this snapshot, the local implementation changes had not yet been
+published; the statements above about dirty worktrees and absent UVSE PR are
+historical and are superseded by the publication follow-up below.
+
+### Publication follow-up (26 November 2026)
+
+- Management implementation commit: `a6fcb408c02ee2c9451b663a7ea131852ca52ed8`.
+  [PR #1](https://github.com/unduguvero/unduguvero-workspace/pull/1) is open
+  against `main`; its `validate` check passed for that commit.
+- UVSE ownership commit: `da23969411fe49de047ec24b35ea1c6ab27c89c8`.
+  [PR #5](https://github.com/unduguvero/uvse/pull/5) is open against `main`;
+  GitHub reported no hosted checks when inspected. Local documentation checks
+  passed.
+- Both branches were pushed without force and are tracking their remotes. No
+  PR was merged. The management repository's default-branch setting remains
+  `feature/workspace-management-repository`; it was left unchanged as a
+  separate remote configuration decision.
