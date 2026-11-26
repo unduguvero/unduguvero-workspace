@@ -89,6 +89,6 @@ historical and are superseded by the publication follow-up below.
   GitHub reported no hosted checks when inspected. Local documentation checks
   passed.
 - Both branches were pushed without force and are tracking their remotes. No
-  PR was merged. The management repository's default-branch setting remains
-  `feature/workspace-management-repository`; it was left unchanged as a
-  separate remote configuration decision.
+  PR was merged. After owner authorization, the GitHub default branch was
+  changed to `main` and verified through the repository API; local
+  `origin/HEAD` now points to `origin/main`.
