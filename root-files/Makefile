@@ -205,7 +205,7 @@ workspace-fetch:
 
 status: workspace-status
 	@printf '\nListening local ports\n'
-	@for port in 8100 8101 8102 8103 8081 8082 8084 3000 5173; do \
+	@for port in 8100 8101 8102 8103 8181 8182 8084 3000 3001 3002 3003 3100 3101 3102 5173; do \
 	  if command -v ss >/dev/null && ss -ltn "sport = :$$port" | tail -n +2 | grep -q .; then printf '[LISTENING] %s\n' "$$port"; else printf '[FREE] %s\n' "$$port"; fi; \
 	done
 
