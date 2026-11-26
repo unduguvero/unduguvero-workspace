@@ -1,0 +1,247 @@
+{
+  "folders": [
+    {
+      "name": "uvse",
+      "path": "uvse"
+    },
+    {
+      "name": "uvse-api",
+      "path": "uvse-api"
+    },
+    {
+      "name": "uvse-web",
+      "path": "uvse-web"
+    },
+    {
+      "name": "uvse-mobile",
+      "path": "uvse-mobile"
+    },
+    {
+      "name": "uvse-nativekit",
+      "path": "uvse-nativekit"
+    },
+    {
+      "name": "uvse-surfacekit",
+      "path": "uvse-surfacekit"
+    },
+    {
+      "name": "uvse-design-tokens",
+      "path": "uvse-design-tokens"
+    }
+  ],
+  "settings": {
+    "terminal.integrated.defaultProfile.linux": "zsh",
+    "terminal.integrated.fontFamily": "MesloLGM Nerd Font Mono",
+    "terminal.integrated.fontSize": 13,
+    "terminal.integrated.scrollback": 20000,
+    "terminal.integrated.cursorStyle": "line",
+    "workbench.iconTheme": "material-icon-theme",
+    "git.autofetch": true,
+    "git.autoRepositoryDetection": true,
+    "git.openRepositoryInParentFolders": "never",
+    "editor.formatOnSave": true,
+    "[python]": {
+      "editor.defaultFormatter": "charliermarsh.ruff"
+    },
+    "[javascript]": {
+      "editor.defaultFormatter": "esbenp.prettier-vscode"
+    },
+    "[javascriptreact]": {
+      "editor.defaultFormatter": "esbenp.prettier-vscode"
+    },
+    "[typescript]": {
+      "editor.defaultFormatter": "esbenp.prettier-vscode"
+    },
+    "[typescriptreact]": {
+      "editor.defaultFormatter": "esbenp.prettier-vscode"
+    },
+    "[json]": {
+      "editor.defaultFormatter": "esbenp.prettier-vscode"
+    },
+    "files.watcherExclude": {
+      "**/.git/objects/**": true,
+      "**/.venv/**": true,
+      "**/node_modules/**": true,
+      "**/.next/**": true,
+      "**/.turbo/**": true,
+      "uvse-nativekit/packages/*/lib/**": true,
+      "uvse-nativekit/apps/*/android/**": true
+    },
+    "search.exclude": {
+      "**/.venv": true,
+      "**/node_modules": true,
+      "**/.next": true,
+      "**/.turbo": true,
+      "uvse-nativekit/packages/*/lib": true,
+      "uvse-nativekit/apps/*/android": true
+    }
+  },
+  "extensions": {
+    "recommendations": [
+      "OpenAI.chatgpt",
+      "ms-python.python",
+      "charliermarsh.ruff",
+      "dbaeumer.vscode-eslint",
+      "esbenp.prettier-vscode",
+      "bradlc.vscode-tailwindcss",
+      "eamodio.gitlens",
+      "GitHub.vscode-pull-request-github",
+      "ms-azuretools.vscode-containers",
+      "ms-playwright.playwright",
+      "PKief.material-icon-theme"
+    ]
+  },
+  "tasks": {
+    "version": "2.0.0",
+    "tasks": [
+      {
+        "label": "API: pytest",
+        "type": "shell",
+        "command": "env -u UVSE_TEST_DATABASE_URL uv run pytest",
+        "options": {
+          "cwd": "${workspaceFolder:uvse-api}"
+        },
+        "problemMatcher": []
+      },
+      {
+        "label": "Web: dev",
+        "type": "shell",
+        "command": "fnm exec --using=24.22.3 -- corepack pnpm dev",
+        "options": {
+          "cwd": "${workspaceFolder:uvse-web}"
+        },
+        "problemMatcher": [],
+        "isBackground": true
+      },
+      {
+        "label": "Web: lint",
+        "type": "shell",
+        "command": "fnm exec --using=24.22.3 -- corepack pnpm lint",
+        "options": {
+          "cwd": "${workspaceFolder:uvse-web}"
+        },
+        "problemMatcher": []
+      },
+      {
+        "label": "Web: typecheck",
+        "type": "shell",
+        "command": "fnm exec --using=24.22.3 -- corepack pnpm typecheck",
+        "options": {
+          "cwd": "${workspaceFolder:uvse-web}"
+        },
+        "problemMatcher": []
+      },
+      {
+        "label": "Mobile: typecheck",
+        "type": "shell",
+        "command": "fnm exec --using=24.22.3 -- corepack pnpm typecheck",
+        "options": {
+          "cwd": "${workspaceFolder:uvse-mobile}"
+        },
+        "problemMatcher": []
+      },
+      {
+        "label": "NativeKit: verify",
+        "type": "shell",
+        "command": "fnm exec --using=24.22.3 -- corepack pnpm verify",
+        "options": {
+          "cwd": "${workspaceFolder:uvse-nativekit}"
+        },
+        "problemMatcher": []
+      },
+      {
+        "label": "Workspace: doctor",
+        "type": "shell",
+        "command": "make -C \"${workspaceFolder:uvse}/..\" workspace-doctor",
+        "options": {
+          "cwd": "${workspaceFolder:uvse}"
+        },
+        "problemMatcher": []
+      },
+      {
+        "label": "Workspace: GitHub account check",
+        "type": "shell",
+        "command": "make -C \"${workspaceFolder:uvse}/..\" auth-check",
+        "options": {
+          "cwd": "${workspaceFolder:uvse}"
+        },
+        "problemMatcher": []
+      },
+      {
+        "label": "Workspace: stale reference check",
+        "type": "shell",
+        "command": "make -C \"${workspaceFolder:uvse}/..\" workspace-stale-check",
+        "options": {
+          "cwd": "${workspaceFolder:uvse}"
+        },
+        "problemMatcher": []
+      },
+      {
+        "label": "Workspace: status",
+        "type": "shell",
+        "command": "make -C \"${workspaceFolder:uvse}/..\" workspace-status",
+        "problemMatcher": []
+      },
+      {
+        "label": "Workspace: repository audit",
+        "type": "shell",
+        "command": "make -C \"${workspaceFolder:uvse}/..\" workspace-audit-offline",
+        "problemMatcher": []
+      },
+      {
+        "label": "Workspace: canonical config check",
+        "type": "shell",
+        "command": "make -C \"${workspaceFolder:uvse}/..\" workspace-config-check",
+        "problemMatcher": []
+      },
+      {
+        "label": "Workspace: isolation check",
+        "type": "shell",
+        "command": "make -C \"${workspaceFolder:uvse}/..\" workspace-isolation-check",
+        "problemMatcher": []
+      },
+      {
+        "label": "Workspace: graph check",
+        "type": "shell",
+        "command": "make -C \"${workspaceFolder:uvse}/..\" graph-check",
+        "problemMatcher": []
+      },
+      {
+        "label": "Workspace: documentation check",
+        "type": "shell",
+        "command": "make -C \"${workspaceFolder:uvse}/..\" docs-check",
+        "problemMatcher": []
+      },
+      {
+        "label": "Workspace: readiness report",
+        "type": "shell",
+        "command": "make -C \"${workspaceFolder:uvse}/..\" readiness-report",
+        "problemMatcher": []
+      },
+      {
+        "label": "Workspace: safe application verification",
+        "type": "shell",
+        "command": "make -C \"${workspaceFolder:uvse}/..\" verify-all-safe",
+        "problemMatcher": []
+      },
+      {
+        "label": "Android: build and install Client",
+        "type": "shell",
+        "command": "bash \"${workspaceFolder:uvse}/../unduguvero-workspace/root-files/scripts/android-device.sh\" client",
+        "options": {
+          "cwd": "${workspaceFolder:uvse}"
+        },
+        "problemMatcher": []
+      },
+      {
+        "label": "Android: build and install Admin",
+        "type": "shell",
+        "command": "bash \"${workspaceFolder:uvse}/../unduguvero-workspace/root-files/scripts/android-device.sh\" admin",
+        "options": {
+          "cwd": "${workspaceFolder:uvse}"
+        },
+        "problemMatcher": []
+      }
+    ]
+  }
+}
