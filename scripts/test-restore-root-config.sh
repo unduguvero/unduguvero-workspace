@@ -9,6 +9,7 @@ test_missing() {
   if "$management_repo/scripts/restore-root-config.sh" --check --workspace-root "$root" >/dev/null 2>&1; then return 1; fi
   "$management_repo/scripts/restore-root-config.sh" --apply --workspace-root "$root" >/dev/null
   cmp -s "$management_repo/root-files/AGENTS.md" "$root/AGENTS.md"
+  grep -Fxq '/.worktrees/' "$root/.gitignore"
 }
 
 test_identical() {
@@ -88,6 +89,7 @@ test_unsafe_manifest() {
 }
 
 test_missing
+grep -Fq '.gitignore:' <<<"$(git -C "$management_repo" check-ignore -v --no-index -- .worktrees/worktree-policy-test)"
 test_identical
 test_conflict_atomic
 test_symlinks

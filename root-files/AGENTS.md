@@ -28,7 +28,8 @@ Do not restore the retired generic `surfacekit` root or deprecated `undugufcms` 
 - Standardize compatible JavaScript repositories on Node.js **24.22.3** and pnpm **12.21.0**, pinned per repository. Run project commands with the repository pin, for example `fnm exec --using=24.22.3 -- corepack pnpm <command>`. Do not change global Node or pnpm defaults.
 - Python is pinned to 3.13; use the repository's `uv.lock` and documented frozen `uv sync` command. Do not recreate the already-repaired API environment as part of routine migration checks.
 - Use `gh-unduguvero` for every authenticated GitHub CLI operation. Do not use plain `gh`, switch accounts, store tokens in files or disrupt Mianni/Naneware GitHub accounts. Git remotes use `git@github-unduguvero:unduguvero/<repo>.git` and the dedicated SSH identity.
-- Use a scoped feature branch and reviewable PR for tracked changes. Never reset/clean user work, rewrite history, force-push, merge, publish or deploy without explicit authorization. Do not create additional worktrees for this migration.
+- Use a scoped feature branch and reviewable PR for tracked changes. Never reset/clean user work, rewrite history, force-push, merge, publish or deploy without explicit authorization.
+- Managed in-repository worktrees are allowed only under `.worktrees/<slug>` after a committed tracked ignore rule is present. Verify repository identity, clean state, and the exact reviewed base before creating one; use Git's worktree commands and never remove or prune unknown worktrees. Do not create worktrees inside the product workspace parent.
 
 ## Local data and verification
 
