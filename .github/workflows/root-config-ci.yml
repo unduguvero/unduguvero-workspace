@@ -3,7 +3,8 @@ name: Workspace root configuration CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [develop, staging, main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -13,7 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Validate shell syntax
         run: |
           for script in scripts/*.sh root-files/scripts/*.sh; do
