@@ -9,3 +9,7 @@ node_modules/
 dist/
 build/
 prompt.md
+
+# Local Git worktrees
+
+/.worktrees/
