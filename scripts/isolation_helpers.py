@@ -164,6 +164,8 @@ def extract_configured_ports(
     for line in android_helper.splitlines():
         if "reverse " not in line or line.lstrip().startswith("reverse()"):
             continue
+        if "reverse --remove " in line:
+            continue
         for value in re.findall(r"\b\d{2,5}\b", line):
             add(value, "Android ADB reverse")
     if adb_server_port is not None:

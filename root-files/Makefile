@@ -22,8 +22,10 @@ WORKSPACE_NODE := 24.22.3
 WORKSPACE_PNPM := fnm exec --using=$(WORKSPACE_NODE) -- corepack pnpm
 MANAGEMENT_DIR := $(abspath $(ROOT)/../unduguvero-workspace)
 ANDROID := UVSE_WORKSPACE_ROOT="$(ROOT)" bash "$(MANAGEMENT_DIR)/root-files/scripts/android-device.sh"
+CI_BUDGET_DIR ?= $(abspath $(HOME)/Projects/naneware-infrastructure)
+API_DISPOSABLE_DB := uvse_foundation_test
 
-.PHONY: help doctor workspace-doctor auth-check workspace-config-check workspace-stale-check workspace-restore-check workspace-restore-apply workspace-audit-offline workspace-audit-fetch workspace-isolation-check workspace-sync-check status workspace-status workspace-fetch api api-check api-test verify-api verify-api-pg web web-check verify-web client admin mobile-check verify-mobile nativekit nativekit-build nativekit-check verify-nativekit verify-surfacekit verify-tokens verify-all-safe android-doctor android-devices android-reverse android-prebuild-client android-prebuild-admin android-client android-admin android-apk-client android-apk-admin metro-client metro-admin screenshot git-status graph-register graph-check graph-update graph-impact docs-check readiness-report
+.PHONY: help doctor workspace-doctor auth-check workspace-config-check workspace-stale-check workspace-restore-check workspace-restore-apply workspace-audit-offline workspace-audit-fetch workspace-isolation-check workspace-sync-check status workspace-status workspace-fetch api api-check api-test verify-api verify-api-pg check-fast test-unit test-affected test-failed test-postgres test-migrations test-full benchmark-tests verify-release ci-budget web web-check verify-web client admin mobile-check verify-mobile verify-mobile-admin verify-mobile-client verify-mobile-shared verify-mobile-affected verify-mobile-full nativekit nativekit-build nativekit-check verify-nativekit verify-surfacekit verify-tokens verify-all-safe android-doctor android-devices android-reverse android-prebuild-client android-prebuild-admin android-client android-admin android-apk-client android-apk-admin metro-client metro-admin screenshot git-status graph-register graph-check graph-update graph-impact docs-check readiness-report
 
 help:
 	@printf '%s\n' \
@@ -48,6 +50,17 @@ help:
 	  '  make readiness-report          Print evidence-backed mobile launch gate status' \
 	  '' \
 	  'CHECKS' \
+	  '  make check-fast                API lint/types/architecture and non-database unit checks' \
+	  '  make test-unit                 API unit and deterministic policy tests' \
+	  '  make test-affected BASE=...    Conservative API selection; unknown paths run full regression' \
+	  '  make test-failed               Reproduce pytest last-failed tests locally' \
+	  '  make test-postgres              Requires UVSE_TEST_DATABASE_URL and exact DB confirmation' \
+	  '  make test-migrations            Targeted migration tests on the confirmed disposable DB' \
+	  '  make test-full                  Full API regression on confirmed disposable PostgreSQL' \
+	  '  make benchmark-tests            Bounded PostgreSQL compatibility worker benchmark' \
+	  '  make verify-release             Full PG16+PG17 candidate suite; requires exact confirmations' \
+	  '  make ci-budget                  Read the separate Undugu Vero account budget snapshot' \
+	  '  make verify-mobile-admin/client/shared/affected/full  Scoped mobile quality tasks' \
 	  '  make verify-api                API lint, types, architecture and suite without PG URL' \
 	  '  make verify-api-pg UVSE_TEST_DATABASE_URL=... CONFIRM_DISPOSABLE_DB=uvse_foundation_test' \
 	  '  make verify-mobile              Contracts, lint, types, tests and Expo web exports' \
@@ -205,7 +218,7 @@ workspace-fetch:
 
 status: workspace-status
 	@printf '\nListening local ports\n'
-	@for port in 8100 8101 8102 8103 8081 8082 8084 3000 5173; do \
+	@for port in 8100 8101 8102 8103 8181 8182 8084 3000 3001 3002 3003 3100 3101 3102 5173; do \
 	  if command -v ss >/dev/null && ss -ltn "sport = :$$port" | tail -n +2 | grep -q .; then printf '[LISTENING] %s\n' "$$port"; else printf '[FREE] %s\n' "$$port"; fi; \
 	done
 
@@ -252,6 +265,60 @@ verify-api-pg:
 
 api-test: verify-api-pg
 
+# API P0 verification commands delegate to the owning repository's tested
+# selector. Database and release targets require the exact disposable-root
+# acknowledgement in addition to the API's strict URL/version checks.
+check-fast:
+	@echo '[scope] API fast static and deterministic unit/policy checks; PostgreSQL tests deferred.'
+	$(MAKE) -C '$(API_DIR)' check-fast
+
+test-unit:
+	@echo '[scope] API unit/policy tests only; database and migration tests deferred.'
+	$(MAKE) -C '$(API_DIR)' test-unit
+
+test-affected:
+	@echo '[scope] API conservative affected selection; unknown or shared changes fail closed to full regression.'
+	$(MAKE) -C '$(API_DIR)' test-affected $(if $(BASE),BASE='$(BASE)',) $(if $(HEAD),HEAD='$(HEAD)',)
+
+test-failed:
+	@echo '[scope] API pytest last-failed reproduction; no database URL is added implicitly.'
+	$(MAKE) -C '$(API_DIR)' test-failed
+
+test-postgres:
+	@test "$${CONFIRM_DISPOSABLE_DB:-}" = '$(API_DISPOSABLE_DB)' || { echo 'Set CONFIRM_DISPOSABLE_DB=$(API_DISPOSABLE_DB) after checking UVSE_TEST_DATABASE_URL.'; exit 2; }
+	@test -n "$${UVSE_TEST_DATABASE_URL:-}" || { echo 'Set UVSE_TEST_DATABASE_URL to the guarded loopback disposable test database.'; exit 2; }
+	@echo '[scope] Running API PostgreSQL integration tests against the confirmed disposable database.'
+	$(MAKE) -C '$(API_DIR)' test-postgres
+
+test-migrations:
+	@test "$${CONFIRM_DISPOSABLE_DB:-}" = '$(API_DISPOSABLE_DB)' || { echo 'Set CONFIRM_DISPOSABLE_DB=$(API_DISPOSABLE_DB) after checking UVSE_TEST_DATABASE_URL.'; exit 2; }
+	@test -n "$${UVSE_TEST_DATABASE_URL:-}" || { echo 'Set UVSE_TEST_DATABASE_URL to the guarded loopback disposable test database.'; exit 2; }
+	@echo '[scope] Running targeted API migration tests against the confirmed disposable database.'
+	$(MAKE) -C '$(API_DIR)' test-migrations
+
+test-full:
+	@test "$${CONFIRM_DISPOSABLE_DB:-}" = '$(API_DISPOSABLE_DB)' || { echo 'Set CONFIRM_DISPOSABLE_DB=$(API_DISPOSABLE_DB) after checking UVSE_TEST_DATABASE_URL.'; exit 2; }
+	@test -n "$${UVSE_TEST_DATABASE_URL:-}" || { echo 'Set UVSE_TEST_DATABASE_URL to the guarded loopback disposable test database.'; exit 2; }
+	@echo '[scope] Running full API regression on the confirmed disposable database.'
+	$(MAKE) -C '$(API_DIR)' test-full
+
+benchmark-tests:
+	@test "$${CONFIRM_DISPOSABLE_DB:-}" = '$(API_DISPOSABLE_DB)' || { echo 'Set CONFIRM_DISPOSABLE_DB=$(API_DISPOSABLE_DB) after checking UVSE_TEST_DATABASE_URL.'; exit 2; }
+	@test -n "$${UVSE_TEST_DATABASE_URL:-}" || { echo 'Set UVSE_TEST_DATABASE_URL to the guarded loopback disposable test database.'; exit 2; }
+	@echo '[scope] Running bounded API PostgreSQL worker benchmarks on the confirmed disposable database.'
+	$(MAKE) -C '$(API_DIR)' benchmark-tests
+
+verify-release:
+	@test "$${CONFIRM_DISPOSABLE_DB:-}" = '$(API_DISPOSABLE_DB)' || { echo 'Set CONFIRM_DISPOSABLE_DB=$(API_DISPOSABLE_DB) after checking both PostgreSQL URLs.'; exit 2; }
+	@test -n "$${UVSE_TEST_DATABASE_URL_PG16:-}" && test -n "$${UVSE_TEST_DATABASE_URL_PG17:-}" || { echo 'Set both disposable UVSE_TEST_DATABASE_URL_PG16 and UVSE_TEST_DATABASE_URL_PG17.'; exit 2; }
+	@echo '[scope] Full exact-candidate regression on separate PostgreSQL 16 and 17 disposable targets; this does not replace HOSTAFRICA/release approval gates.'
+	$(MAKE) -C '$(API_DIR)' verify-release
+
+ci-budget:
+	@test -d '$(CI_BUDGET_DIR)' || { echo 'CI budget manager checkout missing; set CI_BUDGET_DIR to naneware-infrastructure.'; exit 2; }
+	cd '$(CI_BUDGET_DIR)'
+	exec uv run --frozen infra ci budget --owner unduguvero
+
 web:
 	cd '$(WEB_DIR)'
 	exec $(WORKSPACE_PNPM) dev
@@ -280,6 +347,26 @@ verify-mobile:
 	git diff --check
 
 mobile-check: verify-mobile
+
+verify-mobile-admin:
+	cd '$(MOBILE_DIR)'
+	$(WORKSPACE_PNPM) run ci:admin
+
+verify-mobile-client:
+	cd '$(MOBILE_DIR)'
+	$(WORKSPACE_PNPM) run ci:client
+
+verify-mobile-shared:
+	cd '$(MOBILE_DIR)'
+	$(WORKSPACE_PNPM) run ci:shared
+
+verify-mobile-affected:
+	cd '$(MOBILE_DIR)'
+	$(WORKSPACE_PNPM) run ci:affected
+
+verify-mobile-full:
+	cd '$(MOBILE_DIR)'
+	$(WORKSPACE_PNPM) run ci:full
 
 verify-nativekit:
 	cd '$(NATIVEKIT_DIR)'
