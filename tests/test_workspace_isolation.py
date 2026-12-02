@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import unittest
+from pathlib import Path
 
 from scripts.isolation_helpers import (
     classify_ports,
@@ -82,21 +83,37 @@ class WorkspaceIsolationHelperTests(unittest.TestCase):
                 "assert u.port == 32768, \\\"Refusing unexpected PostgreSQL port\\\"\n"
             ),
             android_helper=(
-                'port(){ case "$1" in client) echo 8081;; admin) echo 8082;; esac; }\n'
+                'port(){ case "$1" in client) echo 8182;; admin) echo 8181;; esac; }\n'
                 'export EXPO_PUBLIC_API_URL="http://127.0.0.1:${UVSE_API_PORT:-8100}"\n'
-                'reverse "$id" "$p" 8000 8100 8101 8102 8103\n'
+                'reverse "$id" "$p" "${UVSE_API_PORT:-8100}"\n'
+                'adb -s "$id" reverse --remove tcp:8081\n'
+                'adb -s "$id" reverse --remove tcp:8082\n'
             ),
-            package_scripts=[("uvse-web/apps/admin/package.json", {"dev": "next dev --port 3000"})],
+            package_scripts=[("uvse-web/apps/admin/package.json", {"dev": "next dev --port 3100"})],
             adb_server_port=5037,
         )
         by_port = {item["port"]: item for item in ports}
 
-        for expected in {3000, 5037, 5546, 8000, 8081, 8082, 8100, 8101, 8102, 8103, 32768}:
+        for expected in {3100, 5037, 5546, 8100, 8181, 8182, 32768}:
             self.assertIn(expected, by_port)
         self.assertNotIn(127, by_port)
+        for obsolete in {3000, 8000, 8081, 8082, 8101, 8102, 8103}:
+            self.assertNotIn(obsolete, by_port)
         self.assertTrue(by_port[5546]["protected"])
-        self.assertIn("Android Metro Client", by_port[8081]["sources"])
-        self.assertIn("uvse-web/apps/admin/package.json", by_port[3000]["sources"][0])
+        self.assertIn("Android Metro Client", by_port[8182]["sources"])
+        self.assertIn("Android Metro Admin", by_port[8181]["sources"])
+        self.assertIn("uvse-web/apps/admin/package.json", by_port[3100]["sources"][0])
+
+    def test_android_helper_uses_serial_and_only_cleans_legacy_metro_routes(self) -> None:
+        helper = (
+            Path(__file__).resolve().parents[1] / "root-files/scripts/android-device.sh"
+        ).read_text(encoding="utf-8")
+
+        self.assertIn('reverse "$id" "$p" "${UVSE_API_PORT:-8100}"', helper)
+        self.assertIn('reverse "$id" 8181 8182 "${UVSE_API_PORT:-8100}"', helper)
+        self.assertIn('adb -s "$id" reverse --remove tcp:8081', helper)
+        self.assertIn('adb -s "$id" reverse --remove tcp:8082', helper)
+        self.assertNotIn("reverse --remove-all", helper)
 
     def test_listening_port_parser_handles_ipv4_ipv6_and_ignores_malformed_rows(self) -> None:
         result = parse_listening_ports(
@@ -111,15 +128,15 @@ class WorkspaceIsolationHelperTests(unittest.TestCase):
         result = classify_ports(
             configured_ports=[
                 {"port": 5546, "sources": ["compose:uvse-api/postgres"], "protected": True},
-                {"port": 8081, "sources": ["Android Metro Client"], "protected": False},
+                {"port": 8182, "sources": ["Android Metro Client"], "protected": False},
             ],
-            occupied_ports=[5546, 8081, 5432, 38451],
+            occupied_ports=[5546, 8182, 5432, 38451],
             protected_runtime_confirmed=True,
         )
 
         by_port = {item["port"]: item["state"] for item in result["configured"]}
         self.assertEqual(by_port[5546], "PROTECTED_OCCUPIED")
-        self.assertEqual(by_port[8081], "OCCUPIED")
+        self.assertEqual(by_port[8182], "OCCUPIED")
         self.assertEqual(result["unallocated"], [5432])
         self.assertEqual(result["status"], "PASSED")
 

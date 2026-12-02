@@ -79,12 +79,13 @@ usage(){ cat <<'HELP'
 Usage: bash <management-repo>/root-files/scripts/android-device.sh <command> [args]
   doctor                  Check Java / Android SDK paths / ADB and handset
   devices                 List device transports and select the target
-  reverse                 ADB reverse UVSE Metro/API ports (no firewall changes)
+  reverse                 ADB reverse UVSE Metro/API ports on the selected serial
+  reverse-clean           Remove only legacy UVSE Metro routes tcp:8081 and tcp:8082
   mdns                    List discoverable wireless debugging services
   connect HOST:PORT       adb connect to a device already paired through Android settings
   pair HOST:PORT          Pair wirelessly; ADB prompts for the code from phone
-  client                  Gradle build + ADB install UVSE Client (:8081)
-  admin                   Gradle build + ADB install UVSE Admin (:8082)
+  client                  Gradle build + ADB install UVSE Client (:8182)
+  admin                   Gradle build + ADB install UVSE Admin (:8181)
   prebuild APP            Regenerate Expo Android project from config plugins
   metro-client            Start Client Metro without rebuilding native binary
   metro-admin             Start Admin Metro without rebuilding native binary
@@ -137,7 +138,7 @@ project(){
     *) fail "Unknown app $1";;
   esac
 }
-port(){ case "$1" in client) echo 8081;; admin) echo 8082;; esac; }
+port(){ case "$1" in client) echo 8182;; admin) echo 8181;; esac; }
 ready_app(){
   [[ -f "$(project "$1")/app.json" ]] || fail "Missing Expo app $(project "$1")."
 }
@@ -180,7 +181,7 @@ build_install(){
   p="$(port "$app")"
   export EXPO_PUBLIC_API_URL="${EXPO_PUBLIC_API_URL:-http://127.0.0.1:${UVSE_API_PORT:-8100}}"
   pkg="$(android_package "$app")"
-  reverse "$id" "$p" 8000 8100 8101 8102 8103
+  reverse "$id" "$p" "${UVSE_API_PORT:-8100}"
   if [[ ! -f "$dir/android/gradlew" ]]; then
     log "Generating $app Android project via Expo prebuild (without Expo device selection)."
     (cd "$dir" && corepack pnpm exec expo prebuild --platform android --no-install)
@@ -211,7 +212,7 @@ launch_app(){
 }
 metro(){
   node24; local app="$1" id p dir;local -a args;dir="$(project "$app")";ready_app "$app"
-  id="$(serial)";export ANDROID_SERIAL="$id";p="$(port "$app")"; reverse "$id" "$p" 8000 8100 8101 8102 8103
+  id="$(serial)";export ANDROID_SERIAL="$id";p="$(port "$app")"; reverse "$id" "$p" "${UVSE_API_PORT:-8100}"
   export EXPO_PUBLIC_API_URL="${EXPO_PUBLIC_API_URL:-http://127.0.0.1:${UVSE_API_PORT:-8100}}"
   log "Starting $app Metro on localhost:$p with the ADB reverse route; keep terminal open."
   args=(--localhost --port "$p" --dev-client --android)
@@ -230,7 +231,8 @@ assemble_apk(){
   log "APK ready: $ROOT/_local/builds/uvse-${app}-debug.apk"
 }
 case "${1:-help}" in
-  doctor) doctor;; devices) devices;; reverse) id="$(serial)";reverse "$id" 8081 8082 8000 8100 8101 8102 8103;adb -s "$id" reverse --list;;
+  doctor) doctor;; devices) devices;; reverse) id="$(serial)";reverse "$id" 8181 8182 "${UVSE_API_PORT:-8100}";adb -s "$id" reverse --list;;
+  reverse-clean) id="$(serial)";adb -s "$id" reverse --remove tcp:8081;adb -s "$id" reverse --remove tcp:8082;adb -s "$id" reverse --list;;
   mdns) need adb;adb mdns services;; connect) need adb;[[ $# -eq 2 ]]||fail 'Supply HOST:PORT';adb connect "$2";;
   pair) need adb;[[ $# -eq 2 ]]||fail 'Supply HOST:PORT';adb pair "$2";;
   client|admin) build_install "$1";;

@@ -23,3 +23,20 @@ another process on that port.
 The E2E database `uvse_e2e` on loopback port 5546 is preserved read-only.
 Destructive integration mutations are allowed only against the explicitly
 confirmed disposable `uvse_foundation_test` database on port 32768.
+
+## Repository-local Git worktrees
+
+Before creating a worktree under a repository, fetch the intended base branch
+and verify that its tracked root `.gitignore` contains the root-anchored rule
+`/.worktrees/`. A generic `.worktrees` entry or a nested ignore file does not
+satisfy this guard. Confirm the effective rule with
+`git check-ignore --no-index -v .worktrees/guard-probe` before adding a managed
+worktree there.
+
+If the rule or tracked root `.gitignore` is missing, keep the bootstrap change
+narrow: work from a temporary external Git worktree, add the rule while
+preserving existing ignores, and submit a maintenance PR to the affected base
+branch. After review and merge, fetch that base, verify the tracked file and
+guard again, then remove the temporary worktree only after confirming it is
+clean. Never disable the guard or use an unignored in-repository path as a
+workaround.
