@@ -202,6 +202,12 @@ class AuditHelperTests(unittest.TestCase):
                 "name": "main-rules",
                 "target": "branch",
                 "enforcement": "active",
+                "conditions": {
+                    "ref_name": {
+                        "include": ["refs/heads/main"],
+                        "exclude": [],
+                    }
+                },
                 "rules": [{
                     "type": "required_status_checks",
                     "parameters": {
@@ -229,6 +235,117 @@ class AuditHelperTests(unittest.TestCase):
                 "required_checks": ["root-config-ci"],
             }],
         })
+
+    def test_only_active_matching_branch_rulesets_contribute_required_checks(self) -> None:
+        def ruleset(
+            ruleset_id: int,
+            *,
+            enforcement: str = "active",
+            target: str = "branch",
+            include: list[str] | None = None,
+            exclude: list[str] | None = None,
+        ) -> dict[str, object]:
+            item: dict[str, object] = {
+                "id": ruleset_id,
+                "target": target,
+                "enforcement": enforcement,
+                "rules": [{
+                    "type": "required_status_checks",
+                    "parameters": {
+                        "required_status_checks": [{"context": f"check-{ruleset_id}"}]
+                    },
+                }],
+            }
+            if target == "branch":
+                item["conditions"] = {"ref_name": {
+                    "include": include or ["refs/heads/main"],
+                    "exclude": exclude or [],
+                }}
+            return item
+
+        for item in (
+            ruleset(1, enforcement="disabled"),
+            ruleset(2, enforcement="evaluate"),
+            ruleset(3, target="tag"),
+            ruleset(4, include=["refs/heads/release/*"]),
+            ruleset(5, exclude=["refs/heads/main"]),
+        ):
+            with self.subTest(ruleset=item["id"]):
+                result = summarize_branch_governance(
+                    protection={"required_status_checks": {"strict": True, "contexts": []}},
+                    rulesets=[item],
+                )
+                self.assertNotEqual(result["compliance_status"], "PASSED")
+                self.assertNotIn(f"check-{item['id']}", result["required_checks"])
+
+    def test_matching_active_ruleset_contributes_required_check(self) -> None:
+        result = summarize_branch_governance(
+            protection={"required_status_checks": {"strict": True, "contexts": []}},
+            rulesets=[{
+                "id": 21,
+                "target": "branch",
+                "enforcement": "active",
+                "conditions": {"ref_name": {
+                    "include": ["refs/heads/release/*"],
+                    "exclude": [],
+                }},
+                "rules": [{
+                    "type": "required_status_checks",
+                    "parameters": {
+                        "required_status_checks": [{"context": "release-ci"}]
+                    },
+                }],
+            }],
+            actual_ref="release/2026.12",
+        )
+
+        self.assertEqual(result["compliance_status"], "PASSED")
+        self.assertEqual(result["required_checks"], ["release-ci"])
+
+    def test_unknown_ruleset_matcher_keeps_compliance_unknown(self) -> None:
+        result = summarize_branch_governance(
+            protection={"required_status_checks": {"strict": True, "contexts": []}},
+            rulesets=[{
+                "id": 22,
+                "target": "branch",
+                "enforcement": "active",
+                "conditions": {"ref_name": {
+                    "include": ["refs/heads/[main]"],
+                    "exclude": [],
+                }},
+                "rules": [{
+                    "type": "required_status_checks",
+                    "parameters": {
+                        "required_status_checks": [{"context": "maybe-applicable"}]
+                    },
+                }],
+            }],
+        )
+
+        self.assertEqual(result["evidence_status"], "UNKNOWN")
+        self.assertEqual(result["compliance_status"], "UNKNOWN")
+        self.assertNotIn("maybe-applicable", result["required_checks"])
+
+    def test_incomplete_ruleset_collection_keeps_compliance_unknown(self) -> None:
+        result = summarize_branch_governance(
+            protection={"required_status_checks": {"strict": True, "contexts": ["ci"]}},
+            rulesets={
+                "total_count": 2,
+                "rulesets": [{
+                    "id": 23,
+                    "target": "branch",
+                    "enforcement": "active",
+                    "conditions": {"ref_name": {
+                        "include": ["refs/heads/main"],
+                        "exclude": [],
+                    }},
+                    "rules": [],
+                }],
+            },
+        )
+
+        self.assertEqual(result["evidence_status"], "UNKNOWN")
+        self.assertEqual(result["compliance_status"], "UNKNOWN")
 
     def test_unavailable_protection_stays_unknown_when_rulesets_are_empty(self) -> None:
         result = summarize_branch_governance(protection=None, rulesets=[])
