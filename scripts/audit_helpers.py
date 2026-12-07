@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -19,6 +21,57 @@ def _has_complete_collection(response: Any, key: str) -> bool:
         return False
     total_count = response.get("total_count")
     return isinstance(total_count, int) and total_count == len(response[key])
+
+
+def _normalize_ref(ref: str) -> str | None:
+    if not ref or not isinstance(ref, str):
+        return None
+    if ref.startswith("refs/heads/") or ref.startswith("refs/tags/"):
+        return ref
+    if ref.startswith("refs/"):
+        return None
+    return f"refs/heads/{ref}"
+
+
+def _matches_ref_pattern(pattern: Any, actual_ref: str) -> bool | None:
+    if not isinstance(pattern, str) or not pattern.strip():
+        return None
+    if pattern == "~DEFAULT_BRANCH":
+        return actual_ref == "refs/heads/main"
+    if pattern == "~ALL":
+        return actual_ref.startswith("refs/heads/")
+    if pattern.startswith("~") or "[" in pattern or "]" in pattern or "\\" in pattern:
+        return None
+    normalized_pattern = _normalize_ref(pattern)
+    if normalized_pattern is None:
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9._/-]+(?:[*?][A-Za-z0-9._/*?-]*)*", normalized_pattern):
+        return None
+    return fnmatch.fnmatchcase(actual_ref, normalized_pattern)
+
+
+def _ruleset_applies_to_ref(item: dict[str, Any], actual_ref: str) -> bool | None:
+    if item.get("target") != "branch":
+        return False if item.get("target") == "tag" else None
+    conditions = item.get("conditions")
+    if not _is_mapping(conditions) or set(conditions) != {"ref_name"}:
+        return None
+    ref_name = conditions.get("ref_name")
+    if not _is_mapping(ref_name) or set(ref_name) != {"include", "exclude"}:
+        return None
+    includes = ref_name.get("include")
+    excludes = ref_name.get("exclude")
+    if (
+        not isinstance(includes, list)
+        or not includes
+        or not isinstance(excludes, list)
+    ):
+        return None
+    include_matches = [_matches_ref_pattern(pattern, actual_ref) for pattern in includes]
+    exclude_matches = [_matches_ref_pattern(pattern, actual_ref) for pattern in excludes]
+    if any(match is None for match in include_matches + exclude_matches):
+        return None
+    return any(include_matches) and not any(exclude_matches)
 
 
 def _is_valid_workflow_run(item: Any) -> bool:
@@ -157,6 +210,8 @@ def summarize_pull_requests(
 def summarize_branch_governance(
     protection: Any,
     rulesets: Any,
+    *,
+    actual_ref: str = "main",
 ) -> dict[str, Any]:
     protection_evidence_complete = False
     if _is_mapping(protection) and isinstance(protection.get("required_status_checks"), dict):
@@ -196,13 +251,35 @@ def summarize_branch_governance(
         required_checks = []
         strict = None
 
+    collection_complete = True
+    effective_ruleset_checks: set[str] = set()
+    if _is_mapping(rulesets):
+        collection_complete = _has_complete_collection(rulesets, "rulesets")
+        rulesets = rulesets.get("rulesets")
     if isinstance(rulesets, list):
         ruleset_summaries = []
-        ruleset_evidence_complete = True
+        ruleset_evidence_complete = collection_complete
+        normalized_actual_ref = _normalize_ref(actual_ref)
+        if normalized_actual_ref is None:
+            ruleset_evidence_complete = False
         for item in rulesets:
             if not _is_mapping(item) or not isinstance(item.get("id"), int):
                 ruleset_evidence_complete = False
                 continue
+            target = item.get("target")
+            enforcement = item.get("enforcement")
+            if target not in {"branch", "tag"} or enforcement not in {
+                "active", "evaluate", "disabled",
+            }:
+                ruleset_evidence_complete = False
+            applies = (
+                _ruleset_applies_to_ref(item, normalized_actual_ref)
+                if normalized_actual_ref is not None and target == "branch"
+                else False if target == "tag"
+                else None
+            )
+            if applies is None:
+                ruleset_evidence_complete = False
             rules = item.get("rules")
             required_from_rules = set()
             if isinstance(rules, list):
@@ -222,20 +299,23 @@ def summarize_branch_governance(
                             for check in checks
                         ):
                             ruleset_evidence_complete = False
-                        required_from_rules.update(
+                        rule_checks = {
                             check.get("context") for check in checks
                             if _is_mapping(check)
                             and isinstance(check.get("context"), str)
                             and check["context"].strip()
-                        )
+                        }
+                        required_from_rules.update(rule_checks)
+                        if applies is True and enforcement == "active":
+                            effective_ruleset_checks.update(rule_checks)
                     else:
                         ruleset_evidence_complete = False
             else:
                 ruleset_evidence_complete = False
             ruleset_summaries.append({
                 "id": item["id"],
-                "target": item.get("target") if isinstance(item.get("target"), str) else "UNKNOWN",
-                "enforcement": item.get("enforcement") if isinstance(item.get("enforcement"), str) else "UNKNOWN",
+                "target": target if isinstance(target, str) else "UNKNOWN",
+                "enforcement": enforcement if isinstance(enforcement, str) else "UNKNOWN",
                 "rules_available": isinstance(rules, list),
                 "required_checks": sorted(required_from_rules),
             })
@@ -252,8 +332,7 @@ def summarize_branch_governance(
 
     required_checks = sorted(set(required_checks) | {
         check
-        for ruleset in ruleset_summaries
-        for check in ruleset["required_checks"]
+        for check in effective_ruleset_checks
     })
     evidence_status = (
         "PASSED"
