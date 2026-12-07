@@ -32,6 +32,7 @@ skipped=0
 gh_account=SKIPPED
 gh_ready=0
 audit_helpers="$repo_root/scripts/audit_helpers.py"
+workflow_policy="${WORKFLOW_EXPECTATIONS_PATH:-$(dirname -- "$repo_root")/naneware-infrastructure/policy/workflow-expectations.json}"
 audit_jobs_file=""
 
 cleanup_audit_temp() {
@@ -98,20 +99,31 @@ record_state() {
 }
 
 combine_github_json() {
-  python3 - "$@" <<'PY'
+  (($# % 2 == 0)) || return 2
+  local -a keys=() values=()
+  while (($#)); do
+    keys+=("$1")
+    values+=("$2")
+    shift 2
+  done
+  printf '%s\0' "${values[@]}" | python3 -c '
 import json
 import sys
 
-if len(sys.argv[1:]) % 2:
+keys = sys.argv[1:]
+values = sys.stdin.buffer.read().split(b"\0")
+if values and values[-1] == b"":
+    values.pop()
+if len(keys) != len(values):
     raise SystemExit(2)
 result = {}
-for key, raw in zip(sys.argv[1::2], sys.argv[2::2]):
+for key, raw in zip(keys, values):
     try:
-        result[key] = json.loads(raw) if raw else None
-    except json.JSONDecodeError:
+        result[key] = json.loads(raw.decode("utf-8")) if raw else None
+    except (UnicodeDecodeError, json.JSONDecodeError):
         result[key] = None
 print(json.dumps(result, separators=(",", ":")))
-PY
+' "${keys[@]}"
 }
 
 audit_summary() {
@@ -402,10 +414,79 @@ PY
             printf '%s' "$jobs_raw" | python3 "$audit_helpers" merge-jobs --run-id "$run_id" --jobs-file "$audit_jobs_file" >/dev/null
           done <<<"$run_ids"
           workflows_payload="$(combine_github_json runs "$workflows_raw" inventory "$workflows_inventory_raw")"
-          workflows_summary="$(printf '%s' "$workflows_payload" | python3 "$audit_helpers" workflows --expected-sha "$live_main" --jobs-file "$audit_jobs_file")"
+          workflows_summary="$(printf '%s' "$workflows_payload" | python3 "$audit_helpers" policy-workflows \
+            --expected-sha "$live_main" \
+            --jobs-file "$audit_jobs_file" \
+            --policy-file "$workflow_policy" \
+            --owner-repo "unduguvero/$repo" \
+            --ref refs/heads/main \
+            --events push workflow_dispatch)"
           rm -f -- "$audit_jobs_file"
           audit_jobs_file=""
           record_governance_summary exact_main_workflows "exact-main workflow runs and jobs" "$workflows_summary"
+
+          pr_inventory_raw="$(github_call pr list -R "unduguvero/$repo" --state open --limit 100 \
+            --json number,baseRefName,baseRefOid,headRefName,headRefOid || true)"
+          pr_runs='[]'
+          pr_collection_complete=true
+          if ! jq -e 'type == "array" and all(.[]; (.number | type == "number") and
+            (.baseRefName | type == "string") and (.baseRefOid | type == "string") and
+            (.headRefName | type == "string") and (.headRefOid | type == "string"))' \
+            <<<"$pr_inventory_raw" >/dev/null 2>&1; then
+            pr_collection_complete=false
+          else
+            while IFS= read -r head_sha; do
+              [[ "$head_sha" =~ ^[0-9a-f]{40}$ ]] || continue
+              pr_run_pages="$(github_call api --paginate --slurp \
+                "repos/unduguvero/$repo/actions/runs?event=pull_request&head_sha=$head_sha&per_page=100" || true)"
+              pr_run_collection="$(printf '%s' "$pr_run_pages" |
+                python3 "$audit_helpers" merge-pages --collection workflow_runs)"
+              if ! jq -e '.total_count != null and .total_count == (.workflow_runs | length)' \
+                <<<"$pr_run_collection" >/dev/null; then
+                pr_collection_complete=false
+                continue
+              fi
+              pr_runs="$(jq -cn --argjson existing "$pr_runs" \
+                --argjson incoming "$(jq -c '.workflow_runs' <<<"$pr_run_collection")" \
+                '$existing + $incoming | unique_by(.id)')"
+            done < <(jq -r '[.[].headRefOid] | unique[]' <<<"$pr_inventory_raw")
+          fi
+          pr_runs_response="$(jq -cn --argjson runs "$pr_runs" \
+            --arg complete "$pr_collection_complete" \
+            '{total_count:(if $complete == "true" then ($runs | length) else null end),workflow_runs:$runs}')"
+          audit_jobs_file="$(mktemp --tmpdir="$state_dir" ".audit-pr-workflow-jobs-$stamp.XXXXXXXX")"
+          chmod 600 "$audit_jobs_file"
+          printf '{}\n' >"$audit_jobs_file"
+          while IFS= read -r run_id; do
+            [[ "$run_id" =~ ^[0-9]+$ ]] || continue
+            job_pages_raw="$(github_call api --paginate --slurp \
+              "repos/unduguvero/$repo/actions/runs/$run_id/jobs?per_page=100" || true)"
+            jobs_raw="$(printf '%s' "$job_pages_raw" |
+              python3 "$audit_helpers" merge-pages --collection jobs)"
+            printf '%s' "$jobs_raw" | python3 "$audit_helpers" merge-jobs \
+              --run-id "$run_id" --jobs-file "$audit_jobs_file" >/dev/null
+          done < <(jq -r '.[].id | select(type == "number")' <<<"$pr_runs")
+          pr_workflows_payload="$(combine_github_json runs "$pr_runs_response" \
+            inventory "$workflows_inventory_raw" pull_requests "$pr_inventory_raw")"
+          for branch in main develop staging; do
+            branch_sha="$(github_call api "repos/unduguvero/$repo/branches/$branch" --jq '.commit.sha' || true)"
+            if [[ ! "$branch_sha" =~ ^[0-9a-f]{40}$ ]]; then
+              pr_summary='{"status":"UNKNOWN","reason":"lifecycle branch SHA is unavailable"}'
+            else
+              pr_summary="$(printf '%s' "$pr_workflows_payload" |
+                python3 "$audit_helpers" policy-workflows \
+                  --expected-sha "$branch_sha" \
+                  --jobs-file "$audit_jobs_file" \
+                  --policy-file "$workflow_policy" \
+                  --owner-repo "unduguvero/$repo" \
+                  --ref "refs/heads/$branch" \
+                  --events pull_request)"
+            fi
+            record_governance_summary "pr_workflows_$branch" \
+              "pull-request workflow policy for $branch" "$pr_summary"
+          done
+          rm -f -- "$audit_jobs_file"
+          audit_jobs_file=""
         else
           record_governance_summary commit_checks "required and reported checks for live main" '{"status":"UNKNOWN","combined_status":null,"checks":[]}'
           record_governance_summary exact_main_workflows "exact-main workflow runs and jobs" '{"status":"UNKNOWN","runs":[]}'

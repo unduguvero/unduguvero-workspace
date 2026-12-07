@@ -89,6 +89,28 @@ def _is_valid_workflow_run(item: Any) -> bool:
     )
 
 
+def _run_matches_pull_request(run: dict[str, Any], pull_request: dict[str, Any]) -> bool:
+    associations = run.get("pull_requests")
+    if not isinstance(associations, list):
+        return False
+    for association in associations:
+        if not _is_mapping(association):
+            continue
+        base = association.get("base")
+        head = association.get("head")
+        if not _is_mapping(base) or not _is_mapping(head):
+            continue
+        if (
+            association.get("number") == pull_request["number"]
+            and base.get("ref") == pull_request["base"]
+            and base.get("sha") == pull_request["base_sha"]
+            and head.get("ref") == pull_request["head"]
+            and head.get("sha") == pull_request["head_sha"]
+        ):
+            return True
+    return False
+
+
 def merge_paginated_collection(pages: Any, key: str) -> dict[str, Any]:
     if not isinstance(pages, list) or not pages:
         return {"total_count": None, key: []}
@@ -602,6 +624,395 @@ def summarize_exact_main_workflows(
     }
 
 
+def summarize_declared_workflow_policy(
+    runs_response: Any,
+    jobs_by_run: Any,
+    expected_sha: str,
+    workflows_response: Any,
+    policy: Any,
+    owner_repo: str,
+    actual_ref: str,
+    events: list[str],
+    pull_requests: Any = None,
+) -> dict[str, Any]:
+    unknown = {
+        "status": "UNKNOWN",
+        "evidence_status": "UNKNOWN",
+        "compliance_status": "UNKNOWN",
+        "event_results": {},
+        "reason": "workflow evidence or declared policy is unavailable",
+    }
+    if (
+        not _is_mapping(policy)
+        or not isinstance(policy.get("entries"), list)
+        or not isinstance(owner_repo, str)
+        or not isinstance(actual_ref, str)
+        or not re.fullmatch(r"[0-9a-f]{40}", expected_sha)
+        or not isinstance(events, list)
+        or not events
+    ):
+        return unknown
+    if (
+        not _has_complete_collection(runs_response, "workflow_runs")
+        or any(not _is_valid_workflow_run(run) for run in runs_response["workflow_runs"])
+        or any(
+            run.get("head_sha") == expected_sha
+            and run.get("head_branch") == actual_ref.removeprefix("refs/heads/")
+            and not isinstance(run.get("event"), str)
+            for run in runs_response["workflow_runs"]
+        )
+        or not _is_mapping(workflows_response)
+        or not _has_complete_collection(workflows_response, "workflows")
+    ):
+        return unknown
+
+    workflow_by_path: dict[str, dict[str, Any]] = {}
+    expected_workflows: list[dict[str, Any]] = []
+    missing_workflows: list[dict[str, Any]] = []
+    result_runs: list[dict[str, Any]] = []
+    for workflow in workflows_response["workflows"]:
+        if (
+            not _is_mapping(workflow)
+            or not isinstance(workflow.get("id"), int)
+            or not isinstance(workflow.get("path"), str)
+            or not isinstance(workflow.get("name"), str)
+            or not isinstance(workflow.get("state"), str)
+        ):
+            return unknown
+        if workflow["path"] in workflow_by_path:
+            return unknown
+        workflow_by_path[workflow["path"]] = workflow
+
+    if not _is_mapping(jobs_by_run):
+        jobs_by_run = {}
+    event_results: dict[str, dict[str, Any]] = {}
+    for event in events:
+        target_pull_requests: list[dict[str, Any]] = []
+        stale_pull_requests: list[int] = []
+        if event == "pull_request":
+            branch = actual_ref.removeprefix("refs/heads/")
+            if not isinstance(pull_requests, list):
+                event_results[event] = {
+                    "status": "UNKNOWN",
+                    "reason": "open pull request base evidence is unavailable",
+                }
+                continue
+            for item in pull_requests:
+                if not _is_mapping(item):
+                    event_results[event] = {
+                        "status": "UNKNOWN",
+                        "reason": "open pull request metadata is incomplete",
+                    }
+                    break
+                base_ref = item.get("baseRefName")
+                if not isinstance(base_ref, str):
+                    event_results[event] = {
+                        "status": "UNKNOWN",
+                        "reason": "open pull request base ref is unavailable",
+                    }
+                    break
+                if base_ref != branch:
+                    continue
+                base_sha = item.get("baseRefOid")
+                head_ref = item.get("headRefName")
+                head_sha = item.get("headRefOid")
+                number = item.get("number")
+                if (
+                    not isinstance(number, int)
+                    or not isinstance(base_sha, str)
+                    or not isinstance(head_ref, str)
+                    or not isinstance(head_sha, str)
+                    or not re.fullmatch(r"[0-9a-f]{40}", base_sha)
+                    or not re.fullmatch(r"[0-9a-f]{40}", head_sha)
+                ):
+                    event_results[event] = {
+                        "status": "UNKNOWN",
+                        "reason": "open pull request base or head SHA is unavailable",
+                    }
+                    break
+                if base_sha != expected_sha:
+                    stale_pull_requests.append(number)
+                    continue
+                target_pull_requests.append({
+                    "number": number,
+                    "base": base_ref,
+                    "base_sha": base_sha,
+                    "head": head_ref,
+                    "head_sha": head_sha,
+                })
+            if event in event_results:
+                continue
+            if not target_pull_requests:
+                if stale_pull_requests:
+                    event_results[event] = {
+                        "status": "UNKNOWN",
+                        "reason": "open pull request base SHA differs from the audited ref SHA",
+                        "stale_pull_requests": stale_pull_requests,
+                    }
+                else:
+                    event_results[event] = {
+                        "status": "SKIPPED",
+                        "reason": "no open pull requests target this ref",
+                    }
+                continue
+
+        entry = next(
+            (
+                item for item in policy["entries"]
+                if _is_mapping(item)
+                and item.get("owner_repo") == owner_repo
+                and item.get("ref") == actual_ref
+                and item.get("event") == event
+            ),
+            None,
+        )
+        if not _is_mapping(entry):
+            event_results[event] = {
+                "status": "UNKNOWN",
+                "reason": "policy key is missing",
+            }
+            continue
+        if entry.get("source_sha") != expected_sha:
+            event_results[event] = {
+                "status": "UNKNOWN",
+                "reason": "policy source SHA does not match the audited branch SHA",
+            }
+            continue
+        source_status = entry.get("source_status")
+        if source_status == "inapplicable":
+            exact = []
+            if event == "pull_request":
+                exact = [
+                    run for run in runs_response["workflow_runs"]
+                    if run.get("event") == event
+                    and any(
+                        _run_matches_pull_request(run, pull_request)
+                        for pull_request in target_pull_requests
+                    )
+                ]
+            else:
+                exact = [
+                    run for run in runs_response["workflow_runs"]
+                    if run.get("head_sha") == expected_sha
+                    and run.get("head_branch") == actual_ref.removeprefix("refs/heads/")
+                    and run.get("event") == event
+                ]
+            event_results[event] = {
+                "status": "FAILED" if exact else "SKIPPED",
+                "reason": (
+                    "workflow run exists for a source-confirmed inapplicable key"
+                    if exact
+                    else "source policy establishes no applicable workflow"
+                ),
+            }
+            continue
+        if source_status != "established":
+            event_results[event] = {
+                "status": "UNKNOWN",
+                "reason": "workflow/job source policy is unestablished",
+            }
+            continue
+        expected = entry.get("workflows")
+        if not isinstance(expected, list) or not expected:
+            event_results[event] = {
+                "status": "UNKNOWN",
+                "reason": "established policy has no expected workflows",
+            }
+            continue
+        if event == "workflow_dispatch":
+            exact_dispatch_runs = [
+                run for run in runs_response["workflow_runs"]
+                if run.get("head_sha") == expected_sha
+                and run.get("head_branch") == actual_ref.removeprefix("refs/heads/")
+                and run.get("event") == event
+            ]
+            if not exact_dispatch_runs:
+                event_results[event] = {
+                    "status": "SKIPPED",
+                    "reason": "no manual dispatch was recorded for the audited source",
+                }
+                continue
+
+        failures: list[str] = []
+        evidence_unknown = bool(stale_pull_requests)
+        seen_workflow_ids: set[int] = set()
+        for expected_workflow in expected:
+            if not _is_mapping(expected_workflow):
+                evidence_unknown = True
+                continue
+            path = expected_workflow.get("path")
+            name = expected_workflow.get("name")
+            required_jobs = expected_workflow.get("jobs")
+            conditional_jobs = expected_workflow.get("conditional_jobs", [])
+            conditional_job_patterns = expected_workflow.get("conditional_job_patterns", [])
+            if (
+                not isinstance(path, str)
+                or not isinstance(name, str)
+                or not isinstance(required_jobs, list)
+                or not all(isinstance(job, str) and job for job in required_jobs)
+                or not isinstance(conditional_jobs, list)
+                or not all(isinstance(job, str) and job for job in conditional_jobs)
+                or not isinstance(conditional_job_patterns, list)
+                or not all(
+                    isinstance(pattern, str) and pattern
+                    for pattern in conditional_job_patterns
+                )
+            ):
+                evidence_unknown = True
+                continue
+            live_workflow = workflow_by_path.get(path)
+            if live_workflow is None:
+                failures.append(f"missing expected workflow {path}")
+                missing_workflows.append({"id": None, "name": name})
+                continue
+            workflow_id = live_workflow["id"]
+            if not any(item["id"] == workflow_id for item in expected_workflows):
+                expected_workflows.append({"id": workflow_id, "name": name})
+            if workflow_id in seen_workflow_ids:
+                evidence_unknown = True
+                continue
+            seen_workflow_ids.add(workflow_id)
+            if live_workflow["name"] != name or live_workflow["state"] != "active":
+                failures.append(f"workflow source or enabled state differs for {path}")
+                continue
+
+            target_prs = target_pull_requests if event == "pull_request" else [None]
+            for target_pr in target_prs:
+                matching_runs = [
+                    run for run in runs_response["workflow_runs"]
+                    if run.get("event") == event
+                    and run.get("workflow_id") == workflow_id
+                    and (
+                        _run_matches_pull_request(run, target_pr)
+                        if target_pr is not None
+                        else run.get("head_sha") == expected_sha
+                        and run.get("head_branch") == actual_ref.removeprefix("refs/heads/")
+                    )
+                ]
+                if not matching_runs:
+                    label = f" for PR #{target_pr['number']}" if target_pr is not None else ""
+                    failures.append(f"missing exact-source run for {path}{label}")
+                    missing_workflows.append({"id": workflow_id, "name": name})
+                    continue
+                matching_runs.sort(
+                    key=lambda run: (
+                        run.get("run_attempt", 0) if isinstance(run.get("run_attempt"), int) else 0,
+                        str(run.get("created_at") or ""),
+                    ),
+                    reverse=True,
+                )
+                run = matching_runs[0]
+                run_id = run["id"]
+                jobs_response = jobs_by_run.get(str(run_id), jobs_by_run.get(run_id))
+                if (
+                    not _is_mapping(jobs_response)
+                    or not _has_complete_collection(jobs_response, "jobs")
+                ):
+                    evidence_unknown = True
+                    continue
+                jobs: list[dict[str, Any]] = []
+                for job in jobs_response["jobs"]:
+                    if (
+                        not _is_mapping(job)
+                        or not isinstance(job.get("name"), str)
+                        or not job["name"]
+                        or not isinstance(job.get("status"), str)
+                        or (job.get("conclusion") is not None and not isinstance(job.get("conclusion"), str))
+                    ):
+                        evidence_unknown = True
+                        continue
+                    jobs.append({
+                        "name": job["name"],
+                        "status": job["status"],
+                        "conclusion": job.get("conclusion"),
+                    })
+                result_run = {
+                    "id": run_id,
+                    "workflow_id": workflow_id,
+                    "name": name,
+                    "head_sha": run.get("head_sha"),
+                    "head_branch": run.get("head_branch"),
+                    "status": run.get("status"),
+                    "conclusion": run.get("conclusion"),
+                    "jobs": jobs,
+                }
+                if target_pr is not None:
+                    result_run["pull_request_number"] = target_pr["number"]
+                result_runs.append(result_run)
+                if evidence_unknown:
+                    continue
+                names = [job["name"] for job in jobs]
+                if len(names) != len(set(names)):
+                    evidence_unknown = True
+                    continue
+                by_name = {job["name"]: job for job in jobs}
+                for job_name in required_jobs:
+                    job = by_name.get(job_name)
+                    if job is None:
+                        failures.append(f"missing expected job {path}:{job_name}")
+                    elif job["status"] != "completed" or job["conclusion"] != "success":
+                        failures.append(f"expected job did not succeed {path}:{job_name}")
+                for job_name in conditional_jobs:
+                    job = by_name.get(job_name)
+                    if job is not None and (
+                        job["status"] != "completed"
+                        or job["conclusion"] not in {"success", "skipped"}
+                    ):
+                        failures.append(f"conditional job did not complete successfully {path}:{job_name}")
+                matched_conditional_names: set[str] = set()
+                for pattern in conditional_job_patterns:
+                    matching_jobs = [
+                        job for job in jobs
+                        if fnmatch.fnmatchcase(job["name"], pattern)
+                    ]
+                    matched_conditional_names.update(job["name"] for job in matching_jobs)
+                    if any(
+                        job["status"] != "completed"
+                        or job["conclusion"] not in {"success", "skipped"}
+                        for job in matching_jobs
+                    ):
+                        failures.append(f"conditional job pattern failed {path}:{pattern}")
+                allowed = set(required_jobs) | set(conditional_jobs) | matched_conditional_names
+                unexpected = sorted(set(names) - allowed)
+                failures.extend(f"unexpected job {path}:{job_name}" for job_name in unexpected)
+                if run.get("status") != "completed" or run.get("conclusion") != "success":
+                    failures.append(f"expected workflow did not succeed {path}")
+
+        event_results[event] = {
+            "status": "FAILED" if failures else "UNKNOWN" if evidence_unknown else "PASSED",
+            "reason": "; ".join(failures) if failures else (
+                (
+                    "workflow/job policy evidence is incomplete"
+                    + (
+                        f"; stale pull request base SHAs: {', '.join(map(str, stale_pull_requests))}"
+                        if stale_pull_requests else ""
+                    )
+                ) if evidence_unknown
+                else "declared workflow/job policy satisfied"
+            ),
+            **({"stale_pull_requests": stale_pull_requests} if stale_pull_requests else {}),
+        }
+
+    statuses = [result["status"] for result in event_results.values()]
+    if "FAILED" in statuses:
+        status = "FAILED"
+    elif "UNKNOWN" in statuses:
+        status = "UNKNOWN"
+    elif all(value == "SKIPPED" for value in statuses):
+        status = "SKIPPED"
+    else:
+        status = "PASSED"
+    return {
+        "status": status,
+        "evidence_status": "UNKNOWN" if "UNKNOWN" in statuses else "PASSED",
+        "compliance_status": status,
+        "expected_workflows": expected_workflows,
+        "missing_workflows": missing_workflows,
+        "runs": result_runs,
+        "event_results": event_results,
+    }
+
+
 def merge_workflow_jobs(
     existing: Any,
     response: Any,
@@ -638,11 +1049,15 @@ def _load_stdin() -> Any:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("kind", choices=("metadata", "pull-requests", "branch-governance", "commit-checks", "workflows", "run-ids", "merge-jobs", "merge-pages"))
+    parser.add_argument("kind", choices=("metadata", "pull-requests", "branch-governance", "commit-checks", "workflows", "policy-workflows", "run-ids", "merge-jobs", "merge-pages"))
     parser.add_argument("--expected-sha", default="")
     parser.add_argument("--jobs-file")
     parser.add_argument("--run-id", type=int)
     parser.add_argument("--collection", choices=("check_runs", "workflow_runs", "workflows", "jobs"))
+    parser.add_argument("--policy-file")
+    parser.add_argument("--owner-repo")
+    parser.add_argument("--ref", default="refs/heads/main")
+    parser.add_argument("--events", nargs="+", choices=("push", "pull_request", "workflow_dispatch"), default=["push", "workflow_dispatch"])
     args = parser.parse_args()
     data = _load_stdin()
     if args.kind == "metadata":
@@ -699,6 +1114,30 @@ def main() -> int:
             jobs_by_run,
             args.expected_sha,
             data.get("inventory") if _is_mapping(data) else None,
+        )
+    elif args.kind == "policy-workflows":
+        if not args.policy_file or not args.owner_repo:
+            parser.error("policy-workflows requires --policy-file and --owner-repo")
+        try:
+            policy = json.loads(Path(args.policy_file).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            policy = None
+        jobs_by_run: Any = {}
+        if args.jobs_file:
+            try:
+                jobs_by_run = json.loads(Path(args.jobs_file).read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                jobs_by_run = None
+        result = summarize_declared_workflow_policy(
+            data.get("runs") if _is_mapping(data) else None,
+            jobs_by_run,
+            args.expected_sha,
+            data.get("inventory") if _is_mapping(data) else None,
+            policy,
+            args.owner_repo,
+            args.ref,
+            args.events,
+            data.get("pull_requests") if _is_mapping(data) else None,
         )
     else:
         result = summarize_exact_main_workflows(

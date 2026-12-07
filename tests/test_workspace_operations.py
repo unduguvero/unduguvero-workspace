@@ -170,9 +170,9 @@ elif args and args[0] == "api":
     elif endpoint == "repos/unduguvero/sample/rulesets?includes_parents=true":
         print("[]")
     elif endpoint == "repos/unduguvero/sample/actions/runs?branch=main&per_page=100":
-        respond({"total_count": 1, "workflow_runs": [{"id": 77, "workflow_id": 5, "name": "CI", "head_branch": "main", "head_sha": sha, "status": "completed", "conclusion": "success"}]})
+        respond({"total_count": 1, "workflow_runs": [{"id": 77, "workflow_id": 5, "name": "CI", "head_branch": "main", "head_sha": sha, "event": "push", "status": "completed", "conclusion": "success"}]})
     elif endpoint == "repos/unduguvero/sample/actions/workflows?per_page=100":
-        respond({"total_count": 1, "workflows": [{"id": 5, "name": "CI", "state": "active"}]})
+        respond({"total_count": 1, "workflows": [{"id": 5, "path": ".github/workflows/ci.yml", "name": "CI", "state": "active"}]})
     elif endpoint == "repos/unduguvero/sample/actions/runs/77/jobs?per_page=100":
         respond({"total_count": 1, "jobs": [{"id": 88, "name": "validate", "status": "completed", "conclusion": "success"}]})
     else:
@@ -188,6 +188,32 @@ else:
         environment["UNDUGUVERO_STATE_DIR"] = str(self.state)
         environment["PATH"] = f"{fake_bin}:{environment['PATH']}"
         environment["GH_FIXTURE_SHA"] = sha
+        workflow_policy = Path(self.temporary.name) / "workflow-expectations.json"
+        workflow_policy.write_text(json.dumps({"entries": [
+            {
+                "owner_repo": "unduguvero/sample",
+                "ref": "refs/heads/main",
+                "event": "push",
+                "source_status": "established",
+                "source_sha": sha,
+                "workflows": [{
+                    "path": ".github/workflows/ci.yml",
+                    "name": "CI",
+                    "jobs": ["validate"],
+                    "conditional_jobs": [],
+                }],
+            },
+            {
+                "owner_repo": "unduguvero/sample",
+                "ref": "refs/heads/main",
+                "event": "workflow_dispatch",
+                "source_status": "inapplicable",
+                "source_sha": sha,
+                "source_note": "No manual trigger in fixture source.",
+                "workflows": [],
+            },
+        ]}), encoding="utf-8")
+        environment["WORKFLOW_EXPECTATIONS_PATH"] = str(workflow_policy)
         real_git = shutil.which("git")
         self.assertIsNotNone(real_git)
         fake_git = fake_bin / "git"
