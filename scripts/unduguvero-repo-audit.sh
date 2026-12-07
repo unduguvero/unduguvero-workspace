@@ -381,22 +381,28 @@ PY
 
         if [[ "$live_main" != UNKNOWN ]]; then
           status_raw="$(github_call api "repos/unduguvero/$repo/commits/$live_main/status" || true)"
-          checks_raw="$(github_call api "repos/unduguvero/$repo/commits/$live_main/check-runs?per_page=100" || true)"
+          checks_pages_raw="$(github_call api --paginate --slurp "repos/unduguvero/$repo/commits/$live_main/check-runs?per_page=100" || true)"
+          checks_raw="$(printf '%s' "$checks_pages_raw" | python3 "$audit_helpers" merge-pages --collection check_runs)"
           checks_payload="$(combine_github_json status "$status_raw" check_runs "$checks_raw")"
           checks_summary="$(audit_summary commit-checks "$checks_payload")"
           record_governance_summary commit_checks "required and reported checks for live main" "$checks_summary"
 
-          workflows_raw="$(github_call api "repos/unduguvero/$repo/actions/runs?branch=main&per_page=100" || true)"
+          workflow_pages_raw="$(github_call api --paginate --slurp "repos/unduguvero/$repo/actions/runs?branch=main&per_page=100" || true)"
+          workflows_raw="$(printf '%s' "$workflow_pages_raw" | python3 "$audit_helpers" merge-pages --collection workflow_runs)"
+          inventory_pages_raw="$(github_call api --paginate --slurp "repos/unduguvero/$repo/actions/workflows?per_page=100" || true)"
+          workflows_inventory_raw="$(printf '%s' "$inventory_pages_raw" | python3 "$audit_helpers" merge-pages --collection workflows)"
           run_ids="$(printf '%s' "$workflows_raw" | python3 "$audit_helpers" run-ids --expected-sha "$live_main" 2>/dev/null || true)"
           audit_jobs_file="$(mktemp --tmpdir="$state_dir" ".audit-workflow-jobs-$stamp.XXXXXXXX")"
           chmod 600 "$audit_jobs_file"
           printf '{}\n' >"$audit_jobs_file"
           while IFS= read -r run_id; do
             [[ "$run_id" =~ ^[0-9]+$ ]] || continue
-            jobs_raw="$(github_call api "repos/unduguvero/$repo/actions/runs/$run_id/jobs?per_page=100" || true)"
+            job_pages_raw="$(github_call api --paginate --slurp "repos/unduguvero/$repo/actions/runs/$run_id/jobs?per_page=100" || true)"
+            jobs_raw="$(printf '%s' "$job_pages_raw" | python3 "$audit_helpers" merge-pages --collection jobs)"
             printf '%s' "$jobs_raw" | python3 "$audit_helpers" merge-jobs --run-id "$run_id" --jobs-file "$audit_jobs_file" >/dev/null
           done <<<"$run_ids"
-          workflows_summary="$(printf '%s' "$workflows_raw" | python3 "$audit_helpers" workflows --expected-sha "$live_main" --jobs-file "$audit_jobs_file")"
+          workflows_payload="$(combine_github_json runs "$workflows_raw" inventory "$workflows_inventory_raw")"
+          workflows_summary="$(printf '%s' "$workflows_payload" | python3 "$audit_helpers" workflows --expected-sha "$live_main" --jobs-file "$audit_jobs_file")"
           rm -f -- "$audit_jobs_file"
           audit_jobs_file=""
           record_governance_summary exact_main_workflows "exact-main workflow runs and jobs" "$workflows_summary"
