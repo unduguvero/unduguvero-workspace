@@ -11,6 +11,7 @@ from scripts.audit_helpers import (
     merge_paginated_collection,
     summarize_branch_governance,
     summarize_commit_checks,
+    summarize_declared_workflow_policy,
     summarize_exact_main_workflows,
     summarize_pull_requests,
     summarize_repository_metadata,
@@ -18,6 +19,317 @@ from scripts.audit_helpers import (
 
 
 class AuditHelperTests(unittest.TestCase):
+    def test_declared_workflow_policy_verifies_exact_source_and_expected_jobs(self) -> None:
+        sha = "a" * 40
+        policy = {"entries": [{
+            "owner_repo": "unduguvero/uvse",
+            "ref": "refs/heads/main",
+            "event": "push",
+            "source_status": "established",
+            "source_sha": sha,
+            "workflows": [{
+                "path": ".github/workflows/ci.yml",
+                "name": "Workspace CI",
+                "jobs": ["validate"],
+                "conditional_jobs": ["optional"],
+                "conditional_job_patterns": ["PostgreSQL * compatibility"],
+            }],
+        }]}
+        runs = {"total_count": 1, "workflow_runs": [{
+            "id": 14,
+            "workflow_id": 3,
+            "head_branch": "main",
+            "head_sha": sha,
+            "event": "push",
+            "status": "completed",
+            "conclusion": "success",
+            "run_attempt": 1,
+        }]}
+        workflows = {"total_count": 1, "workflows": [{
+            "id": 3,
+            "path": ".github/workflows/ci.yml",
+            "name": "Workspace CI",
+            "state": "active",
+        }]}
+        jobs = {14: {"total_count": 3, "jobs": [
+            {"name": "validate", "status": "completed", "conclusion": "success"},
+            {"name": "optional", "status": "completed", "conclusion": "skipped"},
+            {"name": "PostgreSQL 16 compatibility", "status": "completed", "conclusion": "skipped"},
+        ]}}
+
+        result = summarize_declared_workflow_policy(
+            runs, jobs, sha, workflows, policy, "unduguvero/uvse",
+            "refs/heads/main", ["push"],
+        )
+
+        self.assertEqual(result["status"], "PASSED")
+        self.assertEqual(result["event_results"]["push"]["status"], "PASSED")
+
+        jobs[14]["jobs"][-1]["conclusion"] = "failure"
+        failed = summarize_declared_workflow_policy(
+            runs, jobs, sha, workflows, policy, "unduguvero/uvse",
+            "refs/heads/main", ["push"],
+        )
+        self.assertEqual(failed["status"], "FAILED")
+
+    def test_declared_workflow_policy_fails_missing_workflow_or_job(self) -> None:
+        sha = "b" * 40
+        policy = {"entries": [{
+            "owner_repo": "unduguvero/uvse",
+            "ref": "refs/heads/main",
+            "event": "push",
+            "source_status": "established",
+            "source_sha": sha,
+            "workflows": [{
+                "path": ".github/workflows/ci.yml",
+                "name": "Workspace CI",
+                "jobs": ["validate"],
+                "conditional_jobs": [],
+            }],
+        }]}
+        base_runs = {"total_count": 1, "workflow_runs": [{
+            "id": 15,
+            "workflow_id": 3,
+            "head_branch": "main",
+            "head_sha": sha,
+            "event": "push",
+            "status": "completed",
+            "conclusion": "success",
+        }]}
+        workflows = {"total_count": 1, "workflows": [{
+            "id": 3,
+            "path": ".github/workflows/ci.yml",
+            "name": "Workspace CI",
+            "state": "active",
+        }]}
+        missing_job = summarize_declared_workflow_policy(
+            base_runs, {15: {"total_count": 0, "jobs": []}}, sha, workflows,
+            policy, "unduguvero/uvse", "refs/heads/main", ["push"],
+        )
+        missing_workflow = summarize_declared_workflow_policy(
+            {"total_count": 0, "workflow_runs": []}, {}, sha, workflows,
+            policy, "unduguvero/uvse", "refs/heads/main", ["push"],
+        )
+
+        self.assertEqual(missing_job["status"], "FAILED")
+        self.assertEqual(missing_workflow["status"], "FAILED")
+
+    def test_declared_workflow_policy_preserves_unknown_and_inapplicable(self) -> None:
+        sha = "c" * 40
+        runs = {"total_count": 0, "workflow_runs": []}
+        workflows = {"total_count": 0, "workflows": []}
+        unestablished = {"entries": [{
+            "owner_repo": "unduguvero/uvse",
+            "ref": "refs/heads/main",
+            "event": "push",
+            "source_status": "unestablished",
+            "source_sha": sha,
+            "source_limitation": "conditional matrix names are unresolved",
+            "workflows": None,
+        }]}
+        inapplicable = {"entries": [{
+            "owner_repo": "unduguvero/uvse",
+            "ref": "refs/heads/main",
+            "event": "push",
+            "source_status": "inapplicable",
+            "source_sha": sha,
+            "source_note": "No matching workflow trigger.",
+            "workflows": [],
+        }]}
+        unknown = summarize_declared_workflow_policy(
+            runs, {}, sha, workflows, unestablished,
+            "unduguvero/uvse", "refs/heads/main", ["push"],
+        )
+        not_applicable = summarize_declared_workflow_policy(
+            runs, {}, sha, workflows, inapplicable,
+            "unduguvero/uvse", "refs/heads/main", ["push"],
+        )
+
+        self.assertEqual(unknown["status"], "UNKNOWN")
+        self.assertEqual(not_applicable["status"], "SKIPPED")
+        self.assertNotEqual(not_applicable["status"], "PASSED")
+
+    def test_pull_request_policy_matches_target_base_and_head_association(self) -> None:
+        base_sha = "1" * 40
+        head_sha = "2" * 40
+        policy = {"entries": [{
+            "owner_repo": "unduguvero/uvse-mobile",
+            "ref": "refs/heads/develop",
+            "event": "pull_request",
+            "source_status": "established",
+            "source_sha": base_sha,
+            "workflows": [{
+                "path": ".github/workflows/mobile-ci.yml",
+                "name": "Mobile CI",
+                "jobs": ["quality"],
+                "conditional_jobs": [],
+            }],
+        }]}
+        runs = {"total_count": 1, "workflow_runs": [{
+            "id": 25,
+            "workflow_id": 7,
+            "head_branch": "integration/mobile",
+            "head_sha": head_sha,
+            "event": "pull_request",
+            "status": "completed",
+            "conclusion": "success",
+            "run_attempt": 1,
+            "pull_requests": [{
+                "number": 15,
+                "base": {"ref": "develop", "sha": base_sha},
+                "head": {"ref": "integration/mobile", "sha": head_sha},
+            }],
+        }]}
+        workflows = {"total_count": 1, "workflows": [{
+            "id": 7,
+            "path": ".github/workflows/mobile-ci.yml",
+            "name": "Mobile CI",
+            "state": "active",
+        }]}
+        pull_requests = [{
+            "number": 15,
+            "baseRefName": "develop",
+            "baseRefOid": base_sha,
+            "headRefName": "integration/mobile",
+            "headRefOid": head_sha,
+        }]
+
+        result = summarize_declared_workflow_policy(
+            runs,
+            {25: {"total_count": 1, "jobs": [{
+                "name": "quality",
+                "status": "completed",
+                "conclusion": "success",
+            }]}},
+            base_sha,
+            workflows,
+            policy,
+            "unduguvero/uvse-mobile",
+            "refs/heads/develop",
+            ["pull_request"],
+            pull_requests,
+        )
+
+        self.assertEqual(result["status"], "PASSED")
+        self.assertEqual(result["runs"][0]["pull_request_number"], 15)
+
+        stale_pr = {
+            **pull_requests[0],
+            "number": 11,
+            "baseRefOid": "9" * 40,
+            "headRefName": "chore/older-candidate",
+            "headRefOid": "8" * 40,
+        }
+        with_stale_base = summarize_declared_workflow_policy(
+            runs,
+            {25: {"total_count": 1, "jobs": [{
+                "name": "quality",
+                "status": "completed",
+                "conclusion": "success",
+            }]}},
+            base_sha,
+            workflows,
+            policy,
+            "unduguvero/uvse-mobile",
+            "refs/heads/develop",
+            ["pull_request"],
+            [*pull_requests, stale_pr],
+        )
+        self.assertEqual(with_stale_base["status"], "UNKNOWN")
+        self.assertEqual(with_stale_base["runs"][0]["pull_request_number"], 15)
+        self.assertEqual(
+            with_stale_base["event_results"]["pull_request"]["stale_pull_requests"],
+            [11],
+        )
+
+    def test_pull_request_policy_is_unknown_without_base_evidence_and_skipped_without_prs(self) -> None:
+        sha = "3" * 40
+        policy = {"entries": [{
+            "owner_repo": "unduguvero/uvse",
+            "ref": "refs/heads/staging",
+            "event": "pull_request",
+            "source_status": "established",
+            "source_sha": sha,
+            "workflows": [{
+                "path": ".github/workflows/ci.yml",
+                "name": "CI",
+                "jobs": ["validate"],
+                "conditional_jobs": [],
+            }],
+        }]}
+        runs = {"total_count": 0, "workflow_runs": []}
+        workflows = {"total_count": 0, "workflows": []}
+
+        unavailable = summarize_declared_workflow_policy(
+            runs, {}, sha, workflows, policy, "unduguvero/uvse",
+            "refs/heads/staging", ["pull_request"],
+        )
+        no_prs = summarize_declared_workflow_policy(
+            runs, {}, sha, workflows, policy, "unduguvero/uvse",
+            "refs/heads/staging", ["pull_request"], [],
+        )
+
+        self.assertEqual(unavailable["status"], "UNKNOWN")
+        self.assertEqual(no_prs["status"], "SKIPPED")
+
+    def test_applicable_workflow_dispatch_without_a_dispatch_run_is_skipped(self) -> None:
+        sha = "4" * 40
+        policy = {"entries": [{
+            "owner_repo": "unduguvero/uvse",
+            "ref": "refs/heads/main",
+            "event": "workflow_dispatch",
+            "source_status": "established",
+            "source_sha": sha,
+            "workflows": [{
+                "path": ".github/workflows/ci.yml",
+                "name": "CI",
+                "jobs": ["validate"],
+                "conditional_jobs": [],
+            }],
+        }]}
+
+        result = summarize_declared_workflow_policy(
+            {"total_count": 0, "workflow_runs": []},
+            {},
+            sha,
+            {"total_count": 0, "workflows": []},
+            policy,
+            "unduguvero/uvse",
+            "refs/heads/main",
+            ["workflow_dispatch"],
+        )
+
+        self.assertEqual(result["status"], "SKIPPED")
+        self.assertNotEqual(result["status"], "PASSED")
+
+    def test_declared_workflow_policy_rejects_stale_or_incomplete_evidence(self) -> None:
+        sha = "d" * 40
+        policy = {"entries": [{
+            "owner_repo": "unduguvero/uvse",
+            "ref": "refs/heads/main",
+            "event": "push",
+            "source_status": "established",
+            "source_sha": "e" * 40,
+            "workflows": [{
+                "path": ".github/workflows/ci.yml",
+                "name": "Workspace CI",
+                "jobs": ["validate"],
+                "conditional_jobs": [],
+            }],
+        }]}
+        result = summarize_declared_workflow_policy(
+            {"total_count": 0, "workflow_runs": []},
+            {},
+            sha,
+            {"total_count": 0, "workflows": []},
+            policy,
+            "unduguvero/uvse",
+            "refs/heads/main",
+            ["push"],
+        )
+
+        self.assertEqual(result["status"], "UNKNOWN")
+
     def test_large_workflow_job_response_is_streamed_and_sanitized(self) -> None:
         helper = Path(__file__).resolve().parents[1] / "scripts" / "audit_helpers.py"
         response = {
