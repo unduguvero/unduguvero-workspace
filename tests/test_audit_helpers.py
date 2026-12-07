@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 from scripts.audit_helpers import (
+    merge_paginated_collection,
     summarize_branch_governance,
     summarize_commit_checks,
     summarize_exact_main_workflows,
@@ -29,7 +30,8 @@ class AuditHelperTests(unittest.TestCase):
                     "details": "x" * 300,
                 }
                 for index in range(500)
-            ]
+            ],
+            "total_count": 500,
         }
         with tempfile.TemporaryDirectory() as directory:
             jobs_file = Path(directory) / "jobs.json"
@@ -55,6 +57,7 @@ class AuditHelperTests(unittest.TestCase):
         helper = Path(__file__).resolve().parents[1] / "scripts" / "audit_helpers.py"
         sha = "e" * 40
         response = {
+            "total_count": 1,
             "workflow_runs": [{
                 "id": 99,
                 "workflow_id": 8,
@@ -69,7 +72,7 @@ class AuditHelperTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             jobs_file = Path(directory) / "jobs.json"
             jobs_file.write_text(
-                json.dumps({"99": {"jobs": [{
+                json.dumps({"99": {"total_count": 1, "jobs": [{
                     "name": "verify",
                     "status": "completed",
                     "conclusion": "success",
@@ -78,7 +81,13 @@ class AuditHelperTests(unittest.TestCase):
             )
             result = subprocess.run(
                 [sys.executable, str(helper), "workflows", "--expected-sha", sha, "--jobs-file", str(jobs_file)],
-                input=json.dumps(response),
+                input=json.dumps({
+                    "runs": response,
+                    "inventory": {
+                        "total_count": 1,
+                        "workflows": [{"id": 8, "name": "CI", "state": "active"}],
+                    },
+                }),
                 text=True,
                 capture_output=True,
                 check=False,
@@ -193,6 +202,12 @@ class AuditHelperTests(unittest.TestCase):
                 "name": "main-rules",
                 "target": "branch",
                 "enforcement": "active",
+                "conditions": {
+                    "ref_name": {
+                        "include": ["refs/heads/main"],
+                        "exclude": [],
+                    }
+                },
                 "rules": [{
                     "type": "required_status_checks",
                     "parameters": {
@@ -204,6 +219,8 @@ class AuditHelperTests(unittest.TestCase):
 
         self.assertEqual(result, {
             "status": "PASSED",
+            "evidence_status": "PASSED",
+            "compliance_status": "PASSED",
             "protection_status": "PASSED",
             "required_checks": ["root-config-ci"],
             "strict": True,
@@ -219,21 +236,146 @@ class AuditHelperTests(unittest.TestCase):
             }],
         })
 
+    def test_only_active_matching_branch_rulesets_contribute_required_checks(self) -> None:
+        def ruleset(
+            ruleset_id: int,
+            *,
+            enforcement: str = "active",
+            target: str = "branch",
+            include: list[str] | None = None,
+            exclude: list[str] | None = None,
+        ) -> dict[str, object]:
+            item: dict[str, object] = {
+                "id": ruleset_id,
+                "target": target,
+                "enforcement": enforcement,
+                "rules": [{
+                    "type": "required_status_checks",
+                    "parameters": {
+                        "required_status_checks": [{"context": f"check-{ruleset_id}"}]
+                    },
+                }],
+            }
+            if target == "branch":
+                item["conditions"] = {"ref_name": {
+                    "include": include or ["refs/heads/main"],
+                    "exclude": exclude or [],
+                }}
+            return item
+
+        for item in (
+            ruleset(1, enforcement="disabled"),
+            ruleset(2, enforcement="evaluate"),
+            ruleset(3, target="tag"),
+            ruleset(4, include=["refs/heads/release/*"]),
+            ruleset(5, exclude=["refs/heads/main"]),
+        ):
+            with self.subTest(ruleset=item["id"]):
+                result = summarize_branch_governance(
+                    protection={"required_status_checks": {"strict": True, "contexts": []}},
+                    rulesets=[item],
+                )
+                self.assertNotEqual(result["compliance_status"], "PASSED")
+                self.assertNotIn(f"check-{item['id']}", result["required_checks"])
+
+    def test_matching_active_ruleset_contributes_required_check(self) -> None:
+        result = summarize_branch_governance(
+            protection={"required_status_checks": {"strict": True, "contexts": []}},
+            rulesets=[{
+                "id": 21,
+                "target": "branch",
+                "enforcement": "active",
+                "conditions": {"ref_name": {
+                    "include": ["refs/heads/release/*"],
+                    "exclude": [],
+                }},
+                "rules": [{
+                    "type": "required_status_checks",
+                    "parameters": {
+                        "required_status_checks": [{"context": "release-ci"}]
+                    },
+                }],
+            }],
+            actual_ref="release/2026.12",
+        )
+
+        self.assertEqual(result["compliance_status"], "PASSED")
+        self.assertEqual(result["required_checks"], ["release-ci"])
+
+    def test_unknown_ruleset_matcher_keeps_compliance_unknown(self) -> None:
+        result = summarize_branch_governance(
+            protection={"required_status_checks": {"strict": True, "contexts": []}},
+            rulesets=[{
+                "id": 22,
+                "target": "branch",
+                "enforcement": "active",
+                "conditions": {"ref_name": {
+                    "include": ["refs/heads/[main]"],
+                    "exclude": [],
+                }},
+                "rules": [{
+                    "type": "required_status_checks",
+                    "parameters": {
+                        "required_status_checks": [{"context": "maybe-applicable"}]
+                    },
+                }],
+            }],
+        )
+
+        self.assertEqual(result["evidence_status"], "UNKNOWN")
+        self.assertEqual(result["compliance_status"], "UNKNOWN")
+        self.assertNotIn("maybe-applicable", result["required_checks"])
+
+    def test_incomplete_ruleset_collection_keeps_compliance_unknown(self) -> None:
+        result = summarize_branch_governance(
+            protection={"required_status_checks": {"strict": True, "contexts": ["ci"]}},
+            rulesets={
+                "total_count": 2,
+                "rulesets": [{
+                    "id": 23,
+                    "target": "branch",
+                    "enforcement": "active",
+                    "conditions": {"ref_name": {
+                        "include": ["refs/heads/main"],
+                        "exclude": [],
+                    }},
+                    "rules": [],
+                }],
+            },
+        )
+
+        self.assertEqual(result["evidence_status"], "UNKNOWN")
+        self.assertEqual(result["compliance_status"], "UNKNOWN")
+
     def test_unavailable_protection_stays_unknown_when_rulesets_are_empty(self) -> None:
         result = summarize_branch_governance(protection=None, rulesets=[])
 
         self.assertEqual(result["status"], "UNKNOWN")
+        self.assertEqual(result["evidence_status"], "UNKNOWN")
+        self.assertEqual(result["compliance_status"], "UNKNOWN")
         self.assertEqual(result["protection_status"], "UNKNOWN")
         self.assertEqual(result["ruleset_status"], "PASSED")
         self.assertEqual(result["ruleset_count"], 0)
+
+    def test_empty_required_checks_fail_compliance_with_complete_evidence(self) -> None:
+        result = summarize_branch_governance(
+            protection={"required_status_checks": {"strict": True, "contexts": [], "checks": []}},
+            rulesets=[],
+        )
+
+        self.assertEqual(result["evidence_status"], "PASSED")
+        self.assertEqual(result["compliance_status"], "FAILED")
+        self.assertEqual(result["status"], "FAILED")
+        self.assertEqual(result["required_checks"], [])
 
     def test_commit_checks_distinguish_failed_from_unavailable(self) -> None:
         failed = summarize_commit_checks(
             status_response={"state": "success", "statuses": []},
             check_runs_response={
+                "total_count": 2,
                 "check_runs": [
-                    {"name": "validate", "status": "completed", "conclusion": "success"},
-                    {"name": "tests", "status": "completed", "conclusion": "failure"},
+                    {"id": 1, "name": "validate", "status": "completed", "conclusion": "success"},
+                    {"id": 2, "name": "tests", "status": "completed", "conclusion": "failure"},
                 ]
             },
         )
@@ -243,23 +385,119 @@ class AuditHelperTests(unittest.TestCase):
         self.assertEqual(failed["checks"][1]["conclusion"], "failure")
         self.assertEqual(unavailable["status"], "UNKNOWN")
 
+    def test_green_overall_status_with_no_check_evidence_is_unknown(self) -> None:
+        result = summarize_commit_checks(
+            status_response={"state": "success", "statuses": []},
+            check_runs_response={"total_count": 0, "check_runs": []},
+        )
+
+        self.assertEqual(result["status"], "UNKNOWN")
+        self.assertEqual(result["checks"], [])
+
+    def test_malformed_commit_check_collections_are_unknown(self) -> None:
+        result = summarize_commit_checks(
+            status_response={"state": "success", "statuses": None},
+            check_runs_response={"total_count": 0, "check_runs": []},
+        )
+
+        self.assertEqual(result["status"], "UNKNOWN")
+        self.assertEqual(result["checks"], [])
+
     def test_green_overall_status_does_not_pass_a_skipped_check(self) -> None:
         result = summarize_commit_checks(
             status_response={"state": "success", "statuses": []},
             check_runs_response={
+                "total_count": 1,
                 "check_runs": [
-                    {"name": "conditional", "status": "completed", "conclusion": "skipped"}
+                    {"id": 3, "name": "conditional", "status": "completed", "conclusion": "skipped"}
                 ]
             },
         )
 
         self.assertEqual(result["status"], "UNKNOWN")
 
+    def test_incomplete_or_malformed_commit_checks_are_unknown(self) -> None:
+        incomplete = summarize_commit_checks(
+            status_response={"state": "success", "statuses": []},
+            check_runs_response={
+                "total_count": 2,
+                "check_runs": [
+                    {"id": 4, "name": "validate", "status": "completed", "conclusion": "success"}
+                ],
+            },
+        )
+        malformed = summarize_commit_checks(
+            status_response={
+                "state": "success",
+                "statuses": [{"context": "validate", "state": "success"}, None],
+            },
+            check_runs_response={"total_count": 0, "check_runs": []},
+        )
+
+        self.assertEqual(incomplete["status"], "UNKNOWN")
+        self.assertEqual(malformed["status"], "UNKNOWN")
+
+    def test_paginated_collections_merge_only_complete_consistent_pages(self) -> None:
+        complete = merge_paginated_collection(
+            [
+                {"total_count": 2, "workflow_runs": [{"id": 1}]},
+                {"total_count": 2, "workflow_runs": [{"id": 2}]},
+            ],
+            "workflow_runs",
+        )
+        incomplete = merge_paginated_collection(
+            [{"total_count": 2, "workflow_runs": [{"id": 1}]}],
+            "workflow_runs",
+        )
+        inconsistent = merge_paginated_collection(
+            [
+                {"total_count": 2, "workflow_runs": [{"id": 1}]},
+                {"total_count": 3, "workflow_runs": [{"id": 2}]},
+            ],
+            "workflow_runs",
+        )
+
+        self.assertEqual(complete, {"total_count": 2, "workflow_runs": [{"id": 1}, {"id": 2}]})
+        self.assertEqual(incomplete["total_count"], None)
+        self.assertEqual(inconsistent["total_count"], None)
+
+    def test_incomplete_and_malformed_workflow_run_inventories_are_unknown(self) -> None:
+        sha = "a" * 40
+        workflow = {"total_count": 1, "workflows": [{"id": 7, "name": "CI", "state": "active"}]}
+        job = {"total_count": 1, "jobs": [{"name": "verify", "status": "completed", "conclusion": "success"}]}
+        run = {
+            "id": 15,
+            "workflow_id": 7,
+            "name": "CI",
+            "head_branch": "main",
+            "head_sha": sha,
+            "status": "completed",
+            "conclusion": "success",
+        }
+        incomplete = summarize_exact_main_workflows(
+            {"total_count": 2, "workflow_runs": [run]},
+            {15: job},
+            sha,
+            workflow,
+        )
+        malformed = summarize_exact_main_workflows(
+            {"total_count": 1, "workflow_runs": [{"id": 15}]},
+            {15: job},
+            sha,
+            workflow,
+        )
+
+        self.assertEqual(incomplete["status"], "UNKNOWN")
+        self.assertEqual(incomplete["evidence_status"], "UNKNOWN")
+        self.assertEqual(malformed["status"], "UNKNOWN")
+        self.assertEqual(malformed["evidence_status"], "UNKNOWN")
+
     def test_workflows_include_only_runs_on_exact_main_sha_and_jobs(self) -> None:
         current_sha = "a" * 40
         old_sha = "b" * 40
         result = summarize_exact_main_workflows(
             runs_response={
+                "total_count": 2,
                 "workflow_runs": [
                     {
                         "id": 10,
@@ -285,30 +523,115 @@ class AuditHelperTests(unittest.TestCase):
                 11: {
                     "jobs": [
                         {"name": "validate", "status": "completed", "conclusion": "success"}
-                    ]
+                    ],
+                    "total_count": 1,
                 }
             },
             expected_sha=current_sha,
+            workflows_response={
+                "total_count": 1,
+                "workflows": [{"id": 1, "name": "Workspace CI", "state": "active"}],
+            },
         )
 
         self.assertEqual(result["status"], "PASSED")
+        self.assertEqual(result["evidence_status"], "PASSED")
+        self.assertEqual(result["compliance_status"], "PASSED")
         self.assertEqual([run["id"] for run in result["runs"]], [11])
         self.assertEqual(result["runs"][0]["jobs"][0]["name"], "validate")
 
-    def test_missing_exact_sha_run_or_jobs_is_unknown(self) -> None:
+    def test_missing_expected_workflow_is_not_compliant(self) -> None:
+        sha = "c" * 40
         result = summarize_exact_main_workflows(
-            runs_response={"workflow_runs": []},
-            jobs_by_run={},
-            expected_sha="c" * 40,
+            runs_response={"total_count": 1, "workflow_runs": [{
+                "id": 14,
+                "workflow_id": 3,
+                "name": "Present CI",
+                "head_branch": "main",
+                "head_sha": sha,
+                "status": "completed",
+                "conclusion": "success",
+            }]},
+            jobs_by_run={14: {"total_count": 1, "jobs": [{"name": "validate", "status": "completed", "conclusion": "success"}]}},
+            expected_sha=sha,
+            workflows_response={
+                "total_count": 2,
+                "workflows": [
+                    {"id": 3, "name": "Present CI", "state": "active"},
+                    {"id": 5, "name": "Required CI", "state": "active"},
+                ],
+            },
+        )
+
+        self.assertEqual(result["status"], "FAILED")
+        self.assertEqual(result["evidence_status"], "PASSED")
+        self.assertEqual(result["compliance_status"], "FAILED")
+        self.assertEqual(result["missing_workflows"], [{"id": 5, "name": "Required CI"}])
+        self.assertEqual([run["id"] for run in result["runs"]], [14])
+
+    def test_unavailable_jobs_are_unknown_and_empty_jobs_fail(self) -> None:
+        sha = "f" * 40
+        runs = {"total_count": 1, "workflow_runs": [{
+            "id": 13,
+            "workflow_id": 4,
+            "name": "CI",
+            "head_branch": "main",
+            "head_sha": sha,
+            "status": "completed",
+            "conclusion": "success",
+        }]}
+        workflows = {"total_count": 1, "workflows": [{"id": 4, "name": "CI", "state": "active"}]}
+
+        unavailable = summarize_exact_main_workflows(runs, {}, sha, workflows)
+        empty = summarize_exact_main_workflows(runs, {13: {"total_count": 0, "jobs": []}}, sha, workflows)
+
+        self.assertEqual(unavailable["status"], "UNKNOWN")
+        self.assertEqual(unavailable["evidence_status"], "UNKNOWN")
+        self.assertEqual(empty["evidence_status"], "PASSED")
+        self.assertEqual(empty["status"], "FAILED")
+
+    def test_incomplete_job_inventory_is_unknown(self) -> None:
+        sha = "a" * 40
+        result = summarize_exact_main_workflows(
+            runs_response={"total_count": 1, "workflow_runs": [{
+                "id": 15,
+                "workflow_id": 7,
+                "name": "CI",
+                "head_branch": "main",
+                "head_sha": sha,
+                "status": "completed",
+                "conclusion": "success",
+            }]},
+            jobs_by_run={15: {
+                "total_count": 2,
+                "jobs": [{"name": "validate", "status": "completed", "conclusion": "success"}],
+            }},
+            expected_sha=sha,
+            workflows_response={"total_count": 1, "workflows": [{"id": 7, "name": "CI", "state": "active"}]},
         )
 
         self.assertEqual(result["status"], "UNKNOWN")
-        self.assertEqual(result["runs"], [])
+        self.assertEqual(result["evidence_status"], "UNKNOWN")
+
+    def test_incomplete_workflow_inventory_is_unknown(self) -> None:
+        result = summarize_exact_main_workflows(
+            runs_response={"total_count": 0, "workflow_runs": []},
+            jobs_by_run={},
+            expected_sha="1" * 40,
+            workflows_response={
+                "total_count": 101,
+                "workflows": [{"id": 6, "name": "CI", "state": "active"}],
+            },
+        )
+
+        self.assertEqual(result["status"], "UNKNOWN")
+        self.assertEqual(result["evidence_status"], "UNKNOWN")
 
     def test_skipped_workflow_job_is_unknown(self) -> None:
         sha = "d" * 40
         result = summarize_exact_main_workflows(
             runs_response={
+                "total_count": 1,
                 "workflow_runs": [{
                     "id": 12,
                     "workflow_id": 2,
@@ -319,11 +642,16 @@ class AuditHelperTests(unittest.TestCase):
                     "conclusion": "success",
                 }]
             },
-            jobs_by_run={12: {"jobs": [{"name": "conditional", "status": "completed", "conclusion": "skipped"}]}},
+            jobs_by_run={12: {"total_count": 1, "jobs": [{"name": "conditional", "status": "completed", "conclusion": "skipped"}]}},
             expected_sha=sha,
+            workflows_response={
+                "total_count": 1,
+                "workflows": [{"id": 2, "name": "CI", "state": "active"}],
+            },
         )
 
         self.assertEqual(result["status"], "UNKNOWN")
+        self.assertEqual(result["evidence_status"], "PASSED")
 
 
 if __name__ == "__main__":

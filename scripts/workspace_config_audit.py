@@ -25,7 +25,7 @@ STALE_PATTERNS = {
     "old_owner_repo": re.compile(r"miannilisso/uvse(?:[-/]|\b)"),
     "old_ssh_alias": re.compile(r"github-uvse"),
     "old_workspace_file": re.compile(r"undugu-vero\.code-workspace"),
-    "deprecated_docs_repo": re.compile(r"uvse-docs"),
+    "deprecated_docs_repo": re.compile(r"(?<![A-Za-z0-9_])uvse-docs(?![A-Za-z0-9_-])"),
 }
 
 TEXT_SUFFIXES = {".conf", ".env", ".gradle", ".ini", ".json", ".md", ".properties", ".py", ".sh", ".toml", ".txt", ".yaml", ".yml"}
