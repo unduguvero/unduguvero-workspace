@@ -147,26 +147,34 @@ import sys
 
 args = sys.argv[1:]
 sha = os.environ["GH_FIXTURE_SHA"]
+
+def respond(payload):
+    if "--slurp" in args:
+        payload = [payload]
+    print(json.dumps(payload))
+
 if args[:2] == ["api", "user"]:
     print("unduguvero")
 elif args and args[0] == "api":
-    endpoint = args[1]
+    endpoint = next((arg for arg in args[1:] if arg.startswith("repos/")), "")
     if endpoint == "repos/unduguvero/sample":
-        print(json.dumps({"owner": {"login": "unduguvero"}, "default_branch": "main"}))
+        respond({"owner": {"login": "unduguvero"}, "default_branch": "main"})
     elif endpoint == "repos/unduguvero/sample/branches/main":
         print(sha)
     elif endpoint.endswith("/commits/" + sha + "/status"):
-        print(json.dumps({"state": "success", "statuses": []}))
+        respond({"state": "success", "statuses": []})
     elif endpoint.endswith("/check-runs?per_page=100"):
-        print(json.dumps({"check_runs": [{"name": "ci", "status": "completed", "conclusion": "success"}]}))
+        respond({"total_count": 1, "check_runs": [{"id": 10, "name": "ci", "status": "completed", "conclusion": "success"}]})
     elif endpoint == "repos/unduguvero/sample/branches/main/protection":
-        print(json.dumps({"required_status_checks": {"strict": True, "contexts": ["ci"]}}))
+        respond({"required_status_checks": {"strict": True, "contexts": ["ci"]}})
     elif endpoint == "repos/unduguvero/sample/rulesets?includes_parents=true":
         print("[]")
     elif endpoint == "repos/unduguvero/sample/actions/runs?branch=main&per_page=100":
-        print(json.dumps({"workflow_runs": [{"id": 77, "workflow_id": 5, "name": "CI", "head_branch": "main", "head_sha": sha, "status": "completed", "conclusion": "success"}]}))
+        respond({"total_count": 1, "workflow_runs": [{"id": 77, "workflow_id": 5, "name": "CI", "head_branch": "main", "head_sha": sha, "status": "completed", "conclusion": "success"}]})
+    elif endpoint == "repos/unduguvero/sample/actions/workflows?per_page=100":
+        respond({"total_count": 1, "workflows": [{"id": 5, "name": "CI", "state": "active"}]})
     elif endpoint == "repos/unduguvero/sample/actions/runs/77/jobs?per_page=100":
-        print(json.dumps({"jobs": [{"name": "validate", "status": "completed", "conclusion": "success"}]}))
+        respond({"total_count": 1, "jobs": [{"id": 88, "name": "validate", "status": "completed", "conclusion": "success"}]})
     else:
         sys.exit(2)
 elif args[:2] == ["pr", "list"]:
@@ -218,8 +226,12 @@ exec '{real_git}' "$@"
         self.assertEqual(repo["governance"]["repository_metadata"]["status"], "PASSED")
         self.assertEqual(repo["governance"]["pull_requests"]["status"], "PASSED")
         self.assertEqual(repo["governance"]["branch_governance"]["required_checks"], ["ci"])
+        self.assertEqual(repo["governance"]["branch_governance"]["evidence_status"], "PASSED")
+        self.assertEqual(repo["governance"]["branch_governance"]["compliance_status"], "PASSED")
         self.assertEqual(repo["governance"]["commit_checks"]["status"], "PASSED")
         self.assertEqual(repo["governance"]["exact_main_workflows"]["status"], "PASSED")
+        self.assertEqual(repo["governance"]["exact_main_workflows"]["evidence_status"], "PASSED")
+        self.assertEqual(repo["governance"]["exact_main_workflows"]["expected_workflows"], [{"id": 5, "name": "CI"}])
         self.assertEqual(repo["governance"]["exact_main_workflows"]["runs"][0]["jobs"][0]["name"], "validate")
         self.assertEqual(report["workspace_checks"]["fixture"]["status"], "SKIPPED")
 

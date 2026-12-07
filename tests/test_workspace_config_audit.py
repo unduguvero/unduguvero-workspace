@@ -144,6 +144,25 @@ class WorkspaceConfigAuditTests(unittest.TestCase):
                 ["Makefile:1 [old_workspace]"],
             )
 
+    def test_docs_workflow_group_is_not_a_deprecated_repository_reference(self) -> None:
+        from workspace_config_audit import stale_reference_matches
+
+        with tempfile.TemporaryDirectory() as temporary:
+            workflow = Path(temporary) / "docs-ci.yml"
+            workflow.write_text("group: uvse-docs-${{ github.ref }}\n")
+            self.assertEqual(stale_reference_matches([("docs-ci.yml", workflow)]), [])
+
+    def test_deprecated_docs_repository_name_is_still_reported(self) -> None:
+        from workspace_config_audit import stale_reference_matches
+
+        with tempfile.TemporaryDirectory() as temporary:
+            workflow = Path(temporary) / "deploy.yml"
+            workflow.write_text("repository: unduguvero/uvse-docs\n")
+            self.assertEqual(
+                stale_reference_matches([("deploy.yml", workflow)]),
+                ["deploy.yml:1 [deprecated_docs_repo]"],
+            )
+
     def test_active_reference_scan_excludes_dated_production_audit(self) -> None:
         from workspace_config_audit import active_reference_paths
 

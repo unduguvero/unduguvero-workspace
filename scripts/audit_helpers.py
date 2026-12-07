@@ -14,6 +14,62 @@ def _is_mapping(value: Any) -> bool:
     return isinstance(value, dict)
 
 
+def _has_complete_collection(response: Any, key: str) -> bool:
+    if not _is_mapping(response) or not isinstance(response.get(key), list):
+        return False
+    total_count = response.get("total_count")
+    return isinstance(total_count, int) and total_count == len(response[key])
+
+
+def _is_valid_workflow_run(item: Any) -> bool:
+    return (
+        _is_mapping(item)
+        and isinstance(item.get("id"), int)
+        and isinstance(item.get("workflow_id"), int)
+        and isinstance(item.get("head_branch"), str)
+        and isinstance(item.get("head_sha"), str)
+        and isinstance(item.get("status"), str)
+        and (
+            item.get("conclusion") is None
+            or isinstance(item.get("conclusion"), str)
+        )
+    )
+
+
+def merge_paginated_collection(pages: Any, key: str) -> dict[str, Any]:
+    if not isinstance(pages, list) or not pages:
+        return {"total_count": None, key: []}
+    total_count: int | None = None
+    items: list[Any] = []
+    seen_ids: set[int | str] = set()
+    invalid = False
+    for page in pages:
+        if not _is_mapping(page) or not isinstance(page.get(key), list):
+            return {"total_count": None, key: []}
+        page_total = page.get("total_count")
+        if not isinstance(page_total, int) or page_total < 0:
+            invalid = True
+        elif total_count is None:
+            total_count = page_total
+        elif page_total != total_count:
+            invalid = True
+        for item in page[key]:
+            if not _is_mapping(item) or not isinstance(item.get("id"), int):
+                invalid = True
+            else:
+                item_id = item["id"]
+                if item_id in seen_ids:
+                    invalid = True
+                seen_ids.add(item_id)
+            items.append(item)
+    if total_count != len(items):
+        invalid = True
+    return {
+        "total_count": None if invalid else total_count,
+        key: items,
+    }
+
+
 def summarize_repository_metadata(
     response: Any,
     *,
@@ -102,22 +158,39 @@ def summarize_branch_governance(
     protection: Any,
     rulesets: Any,
 ) -> dict[str, Any]:
+    protection_evidence_complete = False
     if _is_mapping(protection) and isinstance(protection.get("required_status_checks"), dict):
         required = protection["required_status_checks"]
         protection_status = "PASSED"
-        contexts = required.get("contexts") or []
-        checks = required.get("checks") or []
+        contexts = required.get("contexts", [])
+        checks = required.get("checks", [])
+        if not isinstance(contexts, list) or not isinstance(checks, list):
+            protection_status = "UNKNOWN"
+            contexts = []
+            checks = []
+        else:
+            protection_evidence_complete = True
+        if any(not isinstance(value, str) or not value.strip() for value in contexts):
+            protection_evidence_complete = False
+        if any(
+            not _is_mapping(value)
+            or not isinstance(value.get("context"), str)
+            or not value["context"].strip()
+            for value in checks
+        ):
+            protection_evidence_complete = False
         required_checks = sorted({
-            value for value in contexts if isinstance(value, str)
+            value for value in contexts if isinstance(value, str) and value.strip()
         } | {
             value.get("context") for value in checks
-            if _is_mapping(value) and isinstance(value.get("context"), str)
+            if _is_mapping(value) and isinstance(value.get("context"), str) and value["context"].strip()
         })
         strict = required.get("strict")
     elif _is_mapping(protection) and "required_status_checks" in protection:
         protection_status = "PASSED"
         required_checks = []
         strict = False
+        protection_evidence_complete = True
     else:
         protection_status = "UNKNOWN"
         required_checks = []
@@ -125,24 +198,40 @@ def summarize_branch_governance(
 
     if isinstance(rulesets, list):
         ruleset_summaries = []
-        malformed_ruleset = False
+        ruleset_evidence_complete = True
         for item in rulesets:
             if not _is_mapping(item) or not isinstance(item.get("id"), int):
-                malformed_ruleset = True
+                ruleset_evidence_complete = False
                 continue
             rules = item.get("rules")
             required_from_rules = set()
             if isinstance(rules, list):
                 for rule in rules:
-                    if not _is_mapping(rule) or rule.get("type") != "required_status_checks":
+                    if not _is_mapping(rule):
+                        ruleset_evidence_complete = False
+                        continue
+                    if rule.get("type") != "required_status_checks":
                         continue
                     parameters = rule.get("parameters")
                     checks = parameters.get("required_status_checks") if _is_mapping(parameters) else None
                     if isinstance(checks, list):
+                        if any(
+                            not _is_mapping(check)
+                            or not isinstance(check.get("context"), str)
+                            or not check["context"].strip()
+                            for check in checks
+                        ):
+                            ruleset_evidence_complete = False
                         required_from_rules.update(
                             check.get("context") for check in checks
-                            if _is_mapping(check) and isinstance(check.get("context"), str)
+                            if _is_mapping(check)
+                            and isinstance(check.get("context"), str)
+                            and check["context"].strip()
                         )
+                    else:
+                        ruleset_evidence_complete = False
+            else:
+                ruleset_evidence_complete = False
             ruleset_summaries.append({
                 "id": item["id"],
                 "target": item.get("target") if isinstance(item.get("target"), str) else "UNKNOWN",
@@ -151,19 +240,36 @@ def summarize_branch_governance(
                 "required_checks": sorted(required_from_rules),
             })
         ruleset_summaries.sort(key=lambda item: item["id"])
-        ruleset_status = "UNKNOWN" if malformed_ruleset else "PASSED"
+        ruleset_status = "PASSED" if ruleset_evidence_complete else "UNKNOWN"
         ruleset_ids = [item["id"] for item in ruleset_summaries]
         ruleset_count = len(rulesets)
     else:
         ruleset_status = "UNKNOWN"
+        ruleset_evidence_complete = False
         ruleset_ids = []
         ruleset_count = None
         ruleset_summaries = []
 
-    statuses = {protection_status, ruleset_status}
-    status = "UNKNOWN" if "UNKNOWN" in statuses else "PASSED"
+    required_checks = sorted(set(required_checks) | {
+        check
+        for ruleset in ruleset_summaries
+        for check in ruleset["required_checks"]
+    })
+    evidence_status = (
+        "PASSED"
+        if protection_evidence_complete and ruleset_evidence_complete
+        else "UNKNOWN"
+    )
+    if evidence_status != "PASSED":
+        compliance_status = "UNKNOWN"
+    elif not required_checks:
+        compliance_status = "FAILED"
+    else:
+        compliance_status = "PASSED"
     return {
-        "status": status,
+        "status": compliance_status,
+        "evidence_status": evidence_status,
+        "compliance_status": compliance_status,
         "protection_status": protection_status,
         "required_checks": required_checks,
         "strict": strict,
@@ -181,43 +287,72 @@ def summarize_commit_checks(
     if not _is_mapping(status_response) or not _is_mapping(check_runs_response):
         return {"status": "UNKNOWN", "combined_status": None, "checks": []}
     combined = status_response.get("state")
+    statuses = status_response.get("statuses")
+    check_runs = check_runs_response.get("check_runs")
+    if not isinstance(statuses, list) or not isinstance(check_runs, list):
+        return {"status": "UNKNOWN", "combined_status": combined, "checks": []}
     checks: list[dict[str, Any]] = []
-    for item in status_response.get("statuses") or []:
-        if _is_mapping(item):
-            checks.append({
-                "name": item.get("context") or "UNKNOWN",
-                "status": "completed" if item.get("state") in {"success", "failure", "error"} else "in_progress",
-                "conclusion": item.get("state"),
-            })
-    for item in check_runs_response.get("check_runs") or []:
-        if _is_mapping(item):
-            checks.append({
-                "name": item.get("name") or "UNKNOWN",
-                "status": item.get("status") or "UNKNOWN",
-                "conclusion": item.get("conclusion"),
-            })
+    malformed = not _has_complete_collection(check_runs_response, "check_runs")
+    for item in statuses:
+        if not _is_mapping(item):
+            malformed = True
+            continue
+        name = item.get("context")
+        state = item.get("state")
+        if not isinstance(name, str) or not name or not isinstance(state, str):
+            malformed = True
+        checks.append({
+            "name": name if isinstance(name, str) and name else "UNKNOWN",
+            "status": "completed" if state in {"success", "failure", "error"} else "in_progress",
+            "conclusion": state,
+        })
+    for item in check_runs:
+        if not _is_mapping(item):
+            malformed = True
+            continue
+        name = item.get("name")
+        status = item.get("status")
+        conclusion = item.get("conclusion")
+        if (
+            not isinstance(item.get("id"), int)
+            or not isinstance(name, str)
+            or not name
+            or not isinstance(status, str)
+            or (conclusion is not None and not isinstance(conclusion, str))
+        ):
+            malformed = True
+        checks.append({
+            "name": name if isinstance(name, str) and name else "UNKNOWN",
+            "status": status if isinstance(status, str) else "UNKNOWN",
+            "conclusion": conclusion,
+        })
     failed_conclusions = {"failure", "error", "timed_out", "cancelled", "action_required"}
     if combined in {"failure", "error"} or any(item["conclusion"] in failed_conclusions for item in checks):
         state = "FAILED"
-    elif combined == "pending" or any(
+    elif (
+        malformed
+        or combined not in {"success", "pending"}
+        or combined == "pending"
+        or not checks
+        or any(
         item["status"] != "completed" or item["conclusion"] is None
         for item in checks
+        )
+        or any(
+            item["status"] == "completed" and item["conclusion"] != "success"
+            for item in checks
+        )
     ):
         state = "UNKNOWN"
-    elif any(
-        item["status"] == "completed" and item["conclusion"] != "success"
-        for item in checks
-    ):
-        state = "UNKNOWN"
-    elif combined == "success" or checks:
-        state = "PASSED"
     else:
-        state = "UNKNOWN"
+        state = "PASSED"
     return {"status": state, "combined_status": combined, "checks": checks}
 
 
 def exact_main_runs(runs_response: Any, expected_sha: str) -> list[dict[str, Any]]:
-    if not _is_mapping(runs_response) or not isinstance(runs_response.get("workflow_runs"), list):
+    if not _has_complete_collection(runs_response, "workflow_runs"):
+        return []
+    if any(not _is_valid_workflow_run(item) for item in runs_response["workflow_runs"]):
         return []
     candidates = [
         item for item in runs_response["workflow_runs"]
@@ -238,53 +373,154 @@ def summarize_exact_main_workflows(
     runs_response: Any,
     jobs_by_run: Any,
     expected_sha: str,
+    workflows_response: Any = None,
 ) -> dict[str, Any]:
+    if not _is_mapping(workflows_response) or not isinstance(workflows_response.get("workflows"), list):
+        return {
+            "status": "UNKNOWN",
+            "evidence_status": "UNKNOWN",
+            "compliance_status": "UNKNOWN",
+            "expected_workflows": [],
+            "missing_workflows": [],
+            "runs": [],
+        }
+
+    expected_workflows: list[dict[str, Any]] = []
+    inventory_unknown = False
+    for workflow in workflows_response["workflows"]:
+        if not _is_mapping(workflow):
+            inventory_unknown = True
+            continue
+        workflow_id = workflow.get("id")
+        name = workflow.get("name")
+        state = workflow.get("state")
+        if not isinstance(workflow_id, int) or not isinstance(name, str) or not isinstance(state, str):
+            inventory_unknown = True
+            continue
+        if state not in {"active", "disabled_manually", "disabled_inactivity"}:
+            inventory_unknown = True
+            continue
+        if state == "active":
+            expected_workflows.append({"id": workflow_id, "name": name})
+
+    total_count = workflows_response.get("total_count")
+    if (
+        inventory_unknown
+        or not isinstance(total_count, int)
+        or total_count != len(workflows_response["workflows"])
+        or not _has_complete_collection(runs_response, "workflow_runs")
+        or any(not _is_valid_workflow_run(run) for run in runs_response["workflow_runs"])
+    ):
+        return {
+            "status": "UNKNOWN",
+            "evidence_status": "UNKNOWN",
+            "compliance_status": "UNKNOWN",
+            "expected_workflows": expected_workflows,
+            "missing_workflows": [],
+            "runs": [],
+        }
+
     runs = exact_main_runs(runs_response, expected_sha)
-    if not runs:
-        return {"status": "UNKNOWN", "runs": []}
     if not _is_mapping(jobs_by_run):
         jobs_by_run = {}
     result_runs: list[dict[str, Any]] = []
     failed = False
-    unknown = False
-    failed_conclusions = {"failure", "cancelled", "timed_out", "action_required"}
+    compliance_unknown = False
+    evidence_unknown = any(
+        not _is_mapping(run) for run in runs_response["workflow_runs"]
+    )
+    runs_by_workflow: dict[int, dict[str, Any]] = {}
     for item in runs:
+        workflow_id = item.get("workflow_id")
+        if isinstance(workflow_id, int):
+            runs_by_workflow.setdefault(workflow_id, item)
+
+    missing_workflows = [
+        {"id": workflow["id"], "name": workflow["name"]}
+        for workflow in expected_workflows
+        if workflow["id"] not in runs_by_workflow
+    ]
+    if missing_workflows or not expected_workflows:
+        failed = True
+
+    failed_conclusions = {"failure", "cancelled", "timed_out", "action_required"}
+    for workflow in expected_workflows:
+        item = runs_by_workflow.get(workflow["id"])
+        if item is None:
+            continue
         run_id = item.get("id")
         jobs_response = jobs_by_run.get(str(run_id), jobs_by_run.get(run_id))
         jobs_available = _is_mapping(jobs_response) and isinstance(jobs_response.get("jobs"), list)
+        jobs_complete = (
+            jobs_available
+            and isinstance(jobs_response.get("total_count"), int)
+            and jobs_response["total_count"] == len(jobs_response["jobs"])
+        )
         jobs: list[dict[str, Any]] = []
         if jobs_available:
-            for job in jobs_response["jobs"]:
+            raw_jobs = jobs_response["jobs"]
+            if not jobs_complete:
+                evidence_unknown = True
+                compliance_unknown = True
+            for job in raw_jobs:
                 if _is_mapping(job):
                     jobs.append({
                         "name": job.get("name") or "UNKNOWN",
                         "status": job.get("status") or "UNKNOWN",
                         "conclusion": job.get("conclusion"),
                     })
+                    if not job.get("status") or job.get("conclusion") is None:
+                        evidence_unknown = True
+                else:
+                    evidence_unknown = True
         else:
-            unknown = True
+            raw_jobs = []
+            evidence_unknown = True
+            compliance_unknown = True
         run_conclusion = item.get("conclusion")
         run_status = item.get("status") or "UNKNOWN"
-        if run_conclusion in failed_conclusions or any(job["conclusion"] in failed_conclusions for job in jobs):
-            failed = True
-        if run_status != "completed" or run_conclusion != "success" or not jobs_available or not jobs or any(
-            job["status"] != "completed" or job["conclusion"] is None
-            or job["conclusion"] != "success"
-            for job in jobs
+        if (
+            run_conclusion in failed_conclusions
+            or any(job["conclusion"] in failed_conclusions for job in jobs)
         ):
-            unknown = True
+            failed = True
+        if jobs_complete and not raw_jobs:
+            failed = True
+        if (
+            run_status != "completed"
+            or run_conclusion not in {"success", *failed_conclusions}
+            or any(
+                job["status"] != "completed"
+                or job["conclusion"] not in {"success", *failed_conclusions}
+                for job in jobs
+            )
+        ):
+            compliance_unknown = True
         result_runs.append({
             "id": run_id,
             "workflow_id": item.get("workflow_id"),
-            "name": item.get("name") or "UNKNOWN",
+            "name": item.get("name") or workflow["name"],
             "head_sha": item.get("head_sha"),
             "head_branch": item.get("head_branch"),
             "status": run_status,
             "conclusion": run_conclusion,
             "jobs": jobs,
         })
-    status = "FAILED" if failed else "UNKNOWN" if unknown else "PASSED"
-    return {"status": status, "runs": result_runs}
+    evidence_status = "UNKNOWN" if evidence_unknown else "PASSED"
+    if failed:
+        compliance_status = "FAILED"
+    elif compliance_unknown or evidence_unknown:
+        compliance_status = "UNKNOWN"
+    else:
+        compliance_status = "PASSED"
+    return {
+        "status": compliance_status,
+        "evidence_status": evidence_status,
+        "compliance_status": compliance_status,
+        "expected_workflows": expected_workflows,
+        "missing_workflows": missing_workflows,
+        "runs": result_runs,
+    }
 
 
 def merge_workflow_jobs(
@@ -294,6 +530,8 @@ def merge_workflow_jobs(
 ) -> dict[str, Any]:
     if not _is_mapping(existing):
         existing = {}
+    if isinstance(response, list):
+        response = merge_paginated_collection(response, "jobs")
     if not _is_mapping(response) or not isinstance(response.get("jobs"), list):
         existing[str(run_id)] = None
         return existing
@@ -305,7 +543,10 @@ def merge_workflow_jobs(
                 "status": job.get("status") or "UNKNOWN",
                 "conclusion": job.get("conclusion"),
             })
-    existing[str(run_id)] = {"jobs": jobs}
+    existing[str(run_id)] = {
+        "total_count": response.get("total_count"),
+        "jobs": jobs,
+    }
     return existing
 
 
@@ -318,10 +559,11 @@ def _load_stdin() -> Any:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("kind", choices=("metadata", "pull-requests", "branch-governance", "commit-checks", "workflows", "run-ids", "merge-jobs"))
+    parser.add_argument("kind", choices=("metadata", "pull-requests", "branch-governance", "commit-checks", "workflows", "run-ids", "merge-jobs", "merge-pages"))
     parser.add_argument("--expected-sha", default="")
     parser.add_argument("--jobs-file")
     parser.add_argument("--run-id", type=int)
+    parser.add_argument("--collection", choices=("check_runs", "workflow_runs", "workflows", "jobs"))
     args = parser.parse_args()
     data = _load_stdin()
     if args.kind == "metadata":
@@ -346,6 +588,17 @@ def main() -> int:
             if isinstance(run.get("id"), int):
                 print(run["id"])
         return 0
+    elif args.kind == "merge-pages":
+        if not args.collection:
+            parser.error("merge-pages requires --collection")
+        print(
+            json.dumps(
+                merge_paginated_collection(data, args.collection),
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+        )
+        return 0
     elif args.kind == "merge-jobs":
         if not args.jobs_file or not isinstance(args.run_id, int):
             parser.error("merge-jobs requires --jobs-file and --run-id")
@@ -362,12 +615,18 @@ def main() -> int:
             jobs_by_run = json.loads(Path(args.jobs_file).read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             jobs_by_run = {}
-        result = summarize_exact_main_workflows(data, jobs_by_run, args.expected_sha)
+        result = summarize_exact_main_workflows(
+            data.get("runs") if _is_mapping(data) else None,
+            jobs_by_run,
+            args.expected_sha,
+            data.get("inventory") if _is_mapping(data) else None,
+        )
     else:
         result = summarize_exact_main_workflows(
             data.get("runs") if _is_mapping(data) else None,
             data.get("jobs_by_run") if _is_mapping(data) else None,
             args.expected_sha,
+            data.get("inventory") if _is_mapping(data) else None,
         )
     print(json.dumps(result, sort_keys=True, separators=(",", ":")))
     return 0
