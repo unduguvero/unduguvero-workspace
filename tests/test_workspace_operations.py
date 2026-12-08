@@ -178,11 +178,11 @@ elif args and args[0] == "api":
     elif endpoint == "repos/unduguvero/sample/rulesets?includes_parents=true":
         print("[]")
     elif endpoint == "repos/unduguvero/sample/actions/runs?branch=main&per_page=100":
-        respond({"total_count": 1, "workflow_runs": [{"id": 77, "workflow_id": 5, "name": "CI", "head_branch": "main", "head_sha": sha, "event": "push", "status": "completed", "conclusion": "success"}]})
+        respond({"total_count": 1, "workflow_runs": [{"id": 77, "workflow_id": 5, "name": "CI", "head_branch": "main", "head_sha": sha, "event": "push", "status": "completed", "conclusion": "success", "run_attempt": 1}]})
     elif endpoint == "repos/unduguvero/sample/actions/workflows?per_page=100":
         respond({"total_count": 1, "workflows": [{"id": 5, "path": ".github/workflows/ci.yml", "name": "CI", "state": "active"}]})
-    elif endpoint == "repos/unduguvero/sample/actions/runs/77/jobs?per_page=100":
-        respond({"total_count": 1, "jobs": [{"id": 88, "name": "validate", "status": "completed", "conclusion": "success"}]})
+    elif endpoint == "repos/unduguvero/sample/actions/runs/77/jobs?per_page=100&filter=latest":
+        respond({"total_count": 1, "jobs": [{"id": 88, "name": "validate", "status": "completed", "conclusion": "success", "run_attempt": 1}]})
     else:
         sys.exit(2)
 elif args[:2] == ["pr", "list"]:
