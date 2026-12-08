@@ -7,13 +7,74 @@ import argparse
 import fnmatch
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
+WORKFLOW_IDENTITY_INPUTS = (
+    ".github",
+    "scripts",
+    "root-files/scripts",
+    "Makefile",
+    "package.json",
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+    "pyproject.toml",
+    "uv.lock",
+)
+
 
 def _is_mapping(value: Any) -> bool:
     return isinstance(value, dict)
+
+
+def workflow_content_identity(repo_root: Path, sha: str) -> dict[str, Any] | None:
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        return None
+    commit = subprocess.run(
+        ["git", "-C", str(repo_root), "cat-file", "-e", f"{sha}^{{commit}}"],
+        check=False,
+        capture_output=True,
+    )
+    if commit.returncode != 0:
+        return None
+    inputs: list[dict[str, str | None]] = []
+    for path in WORKFLOW_IDENTITY_INPUTS:
+        result = subprocess.run(
+            ["git", "-C", str(repo_root), "rev-parse", "--verify", f"{sha}:{path}"],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        object_id = result.stdout.strip() if result.returncode == 0 else None
+        if object_id is not None and not re.fullmatch(r"[0-9a-f]{40}", object_id):
+            return None
+        inputs.append({"path": path, "object_id": object_id})
+    return {"algorithm": "git-object-sha1", "inputs": inputs}
+
+
+def _valid_workflow_content_identity(value: Any) -> bool:
+    if not _is_mapping(value) or value.get("algorithm") != "git-object-sha1":
+        return False
+    inputs = value.get("inputs")
+    if not isinstance(inputs, list) or len(inputs) != len(WORKFLOW_IDENTITY_INPUTS):
+        return False
+    by_path: dict[str, Any] = {}
+    for item in inputs:
+        if not _is_mapping(item) or not isinstance(item.get("path"), str):
+            return False
+        if item["path"] in by_path:
+            return False
+        object_id = item.get("object_id")
+        if object_id is not None and (
+            not isinstance(object_id, str)
+            or not re.fullmatch(r"[0-9a-f]{40}", object_id)
+        ):
+            return False
+        by_path[item["path"]] = object_id
+    return tuple(by_path) == WORKFLOW_IDENTITY_INPUTS
 
 
 def _has_complete_collection(response: Any, key: str) -> bool:
@@ -634,6 +695,7 @@ def summarize_declared_workflow_policy(
     actual_ref: str,
     events: list[str],
     pull_requests: Any = None,
+    source_identity: Any = None,
 ) -> dict[str, Any]:
     unknown = {
         "status": "UNKNOWN",
@@ -772,10 +834,16 @@ def summarize_declared_workflow_policy(
                 "reason": "policy key is missing",
             }
             continue
-        if entry.get("source_sha") != expected_sha:
+        if not _valid_workflow_content_identity(source_identity):
             event_results[event] = {
                 "status": "UNKNOWN",
-                "reason": "policy source SHA does not match the audited branch SHA",
+                "reason": "workflow source-content identity is unavailable or invalid",
+            }
+            continue
+        if entry.get("workflow_identity") != source_identity:
+            event_results[event] = {
+                "status": "UNKNOWN",
+                "reason": "workflow content or referenced-input identity differs from policy",
             }
             continue
         source_status = entry.get("source_status")
@@ -1056,6 +1124,7 @@ def main() -> int:
     parser.add_argument("--collection", choices=("check_runs", "workflow_runs", "workflows", "jobs"))
     parser.add_argument("--policy-file")
     parser.add_argument("--owner-repo")
+    parser.add_argument("--repo-root")
     parser.add_argument("--ref", default="refs/heads/main")
     parser.add_argument("--events", nargs="+", choices=("push", "pull_request", "workflow_dispatch"), default=["push", "workflow_dispatch"])
     args = parser.parse_args()
@@ -1116,8 +1185,8 @@ def main() -> int:
             data.get("inventory") if _is_mapping(data) else None,
         )
     elif args.kind == "policy-workflows":
-        if not args.policy_file or not args.owner_repo:
-            parser.error("policy-workflows requires --policy-file and --owner-repo")
+        if not args.policy_file or not args.owner_repo or not args.repo_root:
+            parser.error("policy-workflows requires --policy-file, --owner-repo, and --repo-root")
         try:
             policy = json.loads(Path(args.policy_file).read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
@@ -1138,6 +1207,7 @@ def main() -> int:
             args.ref,
             args.events,
             data.get("pull_requests") if _is_mapping(data) else None,
+            workflow_content_identity(Path(args.repo_root), args.expected_sha),
         )
     else:
         result = summarize_exact_main_workflows(

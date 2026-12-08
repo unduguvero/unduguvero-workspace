@@ -420,6 +420,7 @@ PY
             --policy-file "$workflow_policy" \
             --owner-repo "unduguvero/$repo" \
             --ref refs/heads/main \
+            --repo-root "$path" \
             --events push workflow_dispatch)"
           rm -f -- "$audit_jobs_file"
           audit_jobs_file=""
@@ -480,6 +481,7 @@ PY
                   --policy-file "$workflow_policy" \
                   --owner-repo "unduguvero/$repo" \
                   --ref "refs/heads/$branch" \
+                  --repo-root "$path" \
                   --events pull_request)"
             fi
             record_governance_summary "pr_workflows_$branch" \

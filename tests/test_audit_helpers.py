@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 from scripts.audit_helpers import (
+    WORKFLOW_IDENTITY_INPUTS,
     merge_paginated_collection,
     summarize_branch_governance,
     summarize_commit_checks,
@@ -16,6 +17,14 @@ from scripts.audit_helpers import (
     summarize_pull_requests,
     summarize_repository_metadata,
 )
+
+WORKFLOW_IDENTITY = {
+    "algorithm": "git-object-sha1",
+    "inputs": [
+        {"path": path, "object_id": f"{index + 1:040x}"}
+        for index, path in enumerate(WORKFLOW_IDENTITY_INPUTS)
+    ],
+}
 
 
 class AuditHelperTests(unittest.TestCase):
@@ -26,7 +35,7 @@ class AuditHelperTests(unittest.TestCase):
             "ref": "refs/heads/main",
             "event": "push",
             "source_status": "established",
-            "source_sha": sha,
+            "workflow_identity": WORKFLOW_IDENTITY,
             "workflows": [{
                 "path": ".github/workflows/ci.yml",
                 "name": "Workspace CI",
@@ -59,7 +68,7 @@ class AuditHelperTests(unittest.TestCase):
 
         result = summarize_declared_workflow_policy(
             runs, jobs, sha, workflows, policy, "unduguvero/uvse",
-            "refs/heads/main", ["push"],
+            "refs/heads/main", ["push"], source_identity=WORKFLOW_IDENTITY,
         )
 
         self.assertEqual(result["status"], "PASSED")
@@ -68,7 +77,7 @@ class AuditHelperTests(unittest.TestCase):
         jobs[14]["jobs"][-1]["conclusion"] = "failure"
         failed = summarize_declared_workflow_policy(
             runs, jobs, sha, workflows, policy, "unduguvero/uvse",
-            "refs/heads/main", ["push"],
+            "refs/heads/main", ["push"], source_identity=WORKFLOW_IDENTITY,
         )
         self.assertEqual(failed["status"], "FAILED")
 
@@ -79,7 +88,7 @@ class AuditHelperTests(unittest.TestCase):
             "ref": "refs/heads/main",
             "event": "push",
             "source_status": "established",
-            "source_sha": sha,
+            "workflow_identity": WORKFLOW_IDENTITY,
             "workflows": [{
                 "path": ".github/workflows/ci.yml",
                 "name": "Workspace CI",
@@ -105,10 +114,12 @@ class AuditHelperTests(unittest.TestCase):
         missing_job = summarize_declared_workflow_policy(
             base_runs, {15: {"total_count": 0, "jobs": []}}, sha, workflows,
             policy, "unduguvero/uvse", "refs/heads/main", ["push"],
+            source_identity=WORKFLOW_IDENTITY,
         )
         missing_workflow = summarize_declared_workflow_policy(
             {"total_count": 0, "workflow_runs": []}, {}, sha, workflows,
             policy, "unduguvero/uvse", "refs/heads/main", ["push"],
+            source_identity=WORKFLOW_IDENTITY,
         )
 
         self.assertEqual(missing_job["status"], "FAILED")
@@ -123,7 +134,7 @@ class AuditHelperTests(unittest.TestCase):
             "ref": "refs/heads/main",
             "event": "push",
             "source_status": "unestablished",
-            "source_sha": sha,
+            "workflow_identity": WORKFLOW_IDENTITY,
             "source_limitation": "conditional matrix names are unresolved",
             "workflows": None,
         }]}
@@ -132,17 +143,19 @@ class AuditHelperTests(unittest.TestCase):
             "ref": "refs/heads/main",
             "event": "push",
             "source_status": "inapplicable",
-            "source_sha": sha,
+            "workflow_identity": WORKFLOW_IDENTITY,
             "source_note": "No matching workflow trigger.",
             "workflows": [],
         }]}
         unknown = summarize_declared_workflow_policy(
             runs, {}, sha, workflows, unestablished,
             "unduguvero/uvse", "refs/heads/main", ["push"],
+            source_identity=WORKFLOW_IDENTITY,
         )
         not_applicable = summarize_declared_workflow_policy(
             runs, {}, sha, workflows, inapplicable,
             "unduguvero/uvse", "refs/heads/main", ["push"],
+            source_identity=WORKFLOW_IDENTITY,
         )
 
         self.assertEqual(unknown["status"], "UNKNOWN")
@@ -157,7 +170,7 @@ class AuditHelperTests(unittest.TestCase):
             "ref": "refs/heads/develop",
             "event": "pull_request",
             "source_status": "established",
-            "source_sha": base_sha,
+            "workflow_identity": WORKFLOW_IDENTITY,
             "workflows": [{
                 "path": ".github/workflows/mobile-ci.yml",
                 "name": "Mobile CI",
@@ -208,6 +221,7 @@ class AuditHelperTests(unittest.TestCase):
             "refs/heads/develop",
             ["pull_request"],
             pull_requests,
+            WORKFLOW_IDENTITY,
         )
 
         self.assertEqual(result["status"], "PASSED")
@@ -234,6 +248,7 @@ class AuditHelperTests(unittest.TestCase):
             "refs/heads/develop",
             ["pull_request"],
             [*pull_requests, stale_pr],
+            WORKFLOW_IDENTITY,
         )
         self.assertEqual(with_stale_base["status"], "UNKNOWN")
         self.assertEqual(with_stale_base["runs"][0]["pull_request_number"], 15)
@@ -249,7 +264,7 @@ class AuditHelperTests(unittest.TestCase):
             "ref": "refs/heads/staging",
             "event": "pull_request",
             "source_status": "established",
-            "source_sha": sha,
+            "workflow_identity": WORKFLOW_IDENTITY,
             "workflows": [{
                 "path": ".github/workflows/ci.yml",
                 "name": "CI",
@@ -263,10 +278,12 @@ class AuditHelperTests(unittest.TestCase):
         unavailable = summarize_declared_workflow_policy(
             runs, {}, sha, workflows, policy, "unduguvero/uvse",
             "refs/heads/staging", ["pull_request"],
+            source_identity=WORKFLOW_IDENTITY,
         )
         no_prs = summarize_declared_workflow_policy(
             runs, {}, sha, workflows, policy, "unduguvero/uvse",
             "refs/heads/staging", ["pull_request"], [],
+            WORKFLOW_IDENTITY,
         )
 
         self.assertEqual(unavailable["status"], "UNKNOWN")
@@ -279,7 +296,7 @@ class AuditHelperTests(unittest.TestCase):
             "ref": "refs/heads/main",
             "event": "workflow_dispatch",
             "source_status": "established",
-            "source_sha": sha,
+            "workflow_identity": WORKFLOW_IDENTITY,
             "workflows": [{
                 "path": ".github/workflows/ci.yml",
                 "name": "CI",
@@ -297,19 +314,20 @@ class AuditHelperTests(unittest.TestCase):
             "unduguvero/uvse",
             "refs/heads/main",
             ["workflow_dispatch"],
+            source_identity=WORKFLOW_IDENTITY,
         )
 
         self.assertEqual(result["status"], "SKIPPED")
         self.assertNotEqual(result["status"], "PASSED")
 
-    def test_declared_workflow_policy_rejects_stale_or_incomplete_evidence(self) -> None:
+    def test_exact_target_sha_remains_required_for_workflow_runs(self) -> None:
         sha = "d" * 40
         policy = {"entries": [{
             "owner_repo": "unduguvero/uvse",
             "ref": "refs/heads/main",
             "event": "push",
             "source_status": "established",
-            "source_sha": "e" * 40,
+            "workflow_identity": WORKFLOW_IDENTITY,
             "workflows": [{
                 "path": ".github/workflows/ci.yml",
                 "name": "Workspace CI",
@@ -318,17 +336,69 @@ class AuditHelperTests(unittest.TestCase):
             }],
         }]}
         result = summarize_declared_workflow_policy(
-            {"total_count": 0, "workflow_runs": []},
+            {"total_count": 1, "workflow_runs": [{
+                "id": 61,
+                "workflow_id": 3,
+                "head_sha": "e" * 40,
+                "head_branch": "main",
+                "event": "push",
+                "status": "completed",
+                "conclusion": "success",
+            }]},
             {},
             sha,
-            {"total_count": 0, "workflows": []},
+            {"total_count": 1, "workflows": [{
+                "id": 3,
+                "path": ".github/workflows/ci.yml",
+                "name": "Workspace CI",
+                "state": "active",
+            }]},
             policy,
             "unduguvero/uvse",
             "refs/heads/main",
             ["push"],
+            source_identity=WORKFLOW_IDENTITY,
         )
 
-        self.assertEqual(result["status"], "UNKNOWN")
+        self.assertEqual(result["status"], "FAILED")
+
+    def test_changed_or_missing_workflow_identity_remains_unknown(self) -> None:
+        sha = "d" * 40
+        policy = {"entries": [{
+            "owner_repo": "unduguvero/uvse",
+            "ref": "refs/heads/main",
+            "event": "push",
+            "source_status": "established",
+            "workflow_identity": WORKFLOW_IDENTITY,
+            "workflows": [{
+                "path": ".github/workflows/ci.yml",
+                "name": "Workspace CI",
+                "jobs": ["validate"],
+                "conditional_jobs": [],
+            }],
+        }]}
+        changed_identity = {
+            **WORKFLOW_IDENTITY,
+            "inputs": [
+                {**item, "object_id": "f" * 40}
+                if item["path"] == ".github"
+                else item
+                for item in WORKFLOW_IDENTITY["inputs"]
+            ],
+        }
+        for identity in (changed_identity, None):
+            result = summarize_declared_workflow_policy(
+                {"total_count": 0, "workflow_runs": []},
+                {},
+                sha,
+                {"total_count": 0, "workflows": []},
+                policy,
+                "unduguvero/uvse",
+                "refs/heads/main",
+                ["push"],
+                source_identity=identity,
+            )
+            self.assertEqual(result["status"], "UNKNOWN")
 
     def test_large_workflow_job_response_is_streamed_and_sanitized(self) -> None:
         helper = Path(__file__).resolve().parents[1] / "scripts" / "audit_helpers.py"
