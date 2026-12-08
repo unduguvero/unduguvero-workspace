@@ -8,6 +8,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from scripts.audit_helpers import workflow_content_identity
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -29,7 +31,13 @@ class WorkspaceOperationsTests(unittest.TestCase):
         self.git("config", "user.name", "Undugu Vero")
         self.git("config", "user.email", "316181299+unduguvero@users.noreply.github.com")
         (self.repo / "README.md").write_text("fixture\n")
-        self.git("add", "README.md")
+        workflow = self.repo / ".github" / "workflows" / "ci.yml"
+        workflow.parent.mkdir(parents=True)
+        workflow.write_text(
+            "name: CI\non: push\njobs:\n  validate:\n    runs-on: ubuntu-latest\n",
+            encoding="utf-8",
+        )
+        self.git("add", "README.md", ".github/workflows/ci.yml")
         self.git("commit", "-m", "fixture")
         self.git("remote", "add", "origin", "git@github-unduguvero:unduguvero/sample.git")
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
@@ -170,11 +178,11 @@ elif args and args[0] == "api":
     elif endpoint == "repos/unduguvero/sample/rulesets?includes_parents=true":
         print("[]")
     elif endpoint == "repos/unduguvero/sample/actions/runs?branch=main&per_page=100":
-        respond({"total_count": 1, "workflow_runs": [{"id": 77, "workflow_id": 5, "name": "CI", "head_branch": "main", "head_sha": sha, "event": "push", "status": "completed", "conclusion": "success"}]})
+        respond({"total_count": 1, "workflow_runs": [{"id": 77, "workflow_id": 5, "name": "CI", "head_branch": "main", "head_sha": sha, "event": "push", "status": "completed", "conclusion": "success", "run_attempt": 1}]})
     elif endpoint == "repos/unduguvero/sample/actions/workflows?per_page=100":
         respond({"total_count": 1, "workflows": [{"id": 5, "path": ".github/workflows/ci.yml", "name": "CI", "state": "active"}]})
-    elif endpoint == "repos/unduguvero/sample/actions/runs/77/jobs?per_page=100":
-        respond({"total_count": 1, "jobs": [{"id": 88, "name": "validate", "status": "completed", "conclusion": "success"}]})
+    elif endpoint == "repos/unduguvero/sample/actions/runs/77/jobs?per_page=100&filter=latest":
+        respond({"total_count": 1, "jobs": [{"id": 88, "name": "validate", "status": "completed", "conclusion": "success", "run_attempt": 1}]})
     else:
         sys.exit(2)
 elif args[:2] == ["pr", "list"]:
@@ -188,6 +196,8 @@ else:
         environment["UNDUGUVERO_STATE_DIR"] = str(self.state)
         environment["PATH"] = f"{fake_bin}:{environment['PATH']}"
         environment["GH_FIXTURE_SHA"] = sha
+        source_identity = workflow_content_identity(self.repo, sha)
+        self.assertIsNotNone(source_identity)
         workflow_policy = Path(self.temporary.name) / "workflow-expectations.json"
         workflow_policy.write_text(json.dumps({"entries": [
             {
@@ -195,7 +205,7 @@ else:
                 "ref": "refs/heads/main",
                 "event": "push",
                 "source_status": "established",
-                "source_sha": sha,
+                "workflow_identity": source_identity,
                 "workflows": [{
                     "path": ".github/workflows/ci.yml",
                     "name": "CI",
@@ -208,7 +218,7 @@ else:
                 "ref": "refs/heads/main",
                 "event": "workflow_dispatch",
                 "source_status": "inapplicable",
-                "source_sha": sha,
+                "workflow_identity": source_identity,
                 "source_note": "No manual trigger in fixture source.",
                 "workflows": [],
             },
