@@ -13,80 +13,51 @@ from pathlib import Path
 from pathlib import PurePosixPath
 from typing import Any
 
-WORKFLOW_IDENTITY_ALGORITHM = "git-selected-inputs-sha1-v2"
-WORKFLOW_IDENTITY_ROOTS = (
-    ".github",
-    "scripts",
-    "root-files",
-    "config",
-    "schemas",
-    "tools",
-)
-WORKFLOW_IDENTITY_FILENAMES = {
-    ".editorconfig", ".flutter-version", ".fvmrc", ".go-version", ".java-version",
-    ".npmrc", ".node-version", ".nvmrc", ".python-version", ".ruby-version",
-    ".tool-versions", "actionlint.yaml", "app.json", "Cargo.lock", "Cargo.toml",
-    "compose.yaml", "compose.yml", "Dockerfile", "eas.json", "go.mod", "go.sum",
-    "gradle.properties", "gradlew", "gradlew.bat", "Makefile", "mise.toml",
-    "package-lock.json", "package.json", "Pipfile", "Pipfile.lock",
-    "pnpm-lock.yaml", "pnpm-workspace.yaml", "poetry.lock", "pyproject.toml",
-    "pytest.ini", "ruff.toml", "settings.gradle", "settings.gradle.kts",
-    "setup.cfg", "setup.py", "tox.ini", "turbo.json", "uv.lock", "yarn.lock",
-    "bun.lock", "bun.lockb", "build.gradle", "build.gradle.kts",
-}
-WORKFLOW_IDENTITY_CONFIG_PREFIXES = (
-    "app.config.", "babel.config.", "Dockerfile.", "eslint.config.", "jest.config.",
-    "metro.config.", "playwright.config.", "requirements", "tsconfig", "vitest.config.",
-)
+WORKFLOW_IDENTITY_ALGORITHM = "git-root-tree-inputs-sha1-v3"
 
 
 def _is_mapping(value: Any) -> bool:
     return isinstance(value, dict)
 
 
-def _is_workflow_identity_config(path: str) -> bool:
-    name = PurePosixPath(path).name
-    return (
-        name in WORKFLOW_IDENTITY_FILENAMES
-        or (name.startswith("requirements") and name.endswith(".txt"))
-        or (
-            any(name.startswith(prefix) for prefix in WORKFLOW_IDENTITY_CONFIG_PREFIXES)
-            and PurePosixPath(name).suffix in {".cjs", ".js", ".json", ".mjs", ".ts"}
-        )
-        or name.startswith(".eslintrc.")
-    )
-
-
 def _workflow_identity_paths(repo_root: Path, sha: str) -> list[str] | None:
     result = subprocess.run(
-        ["git", "-C", str(repo_root), "ls-tree", "-r", "-z", "--name-only", sha],
+        ["git", "-C", str(repo_root), "ls-tree", "-z", sha],
         check=False,
         capture_output=True,
     )
     if result.returncode != 0:
         return None
-    tracked_paths = {
-        item.decode("utf-8", errors="surrogateescape")
-        for item in result.stdout.split(b"\0")
-        if item
-    }
-    inputs = {
-        root for root in WORKFLOW_IDENTITY_ROOTS
-        if any(path == root or path.startswith(f"{root}/") for path in tracked_paths)
-    }
-    for path in tracked_paths:
-        parts = PurePosixPath(path).parts
-        if _is_workflow_identity_config(path):
+    inputs: set[str] = set()
+    for item in result.stdout.split(b"\0"):
+        if not item:
+            continue
+        metadata, separator, raw_path = item.partition(b"\t")
+        fields = metadata.split()
+        if not separator or len(fields) != 3:
+            return None
+        path = raw_path.decode("utf-8", errors="surrogateescape")
+        if path != "policy" or fields[1] != b"tree":
             inputs.add(path)
-        if path.startswith("policy/") and path != "policy/workflow-expectations.json":
-            inputs.add(path)
-        for index, part in enumerate(parts[:-1]):
-            if part in {"test", "tests", "__tests__", "android", "gradle"}:
-                inputs.add("/".join(parts[: index + 1]))
-    return sorted(
-        path for path in inputs
-        if not any(path.startswith(f"{root}/") for root in inputs if path != root)
-    )
+            continue
+
+        policy_tree = subprocess.run(
+            ["git", "-C", str(repo_root), "ls-tree", "-z", f"{sha}:policy"],
+            check=False,
+            capture_output=True,
+        )
+        if policy_tree.returncode != 0:
+            return None
+        for child in policy_tree.stdout.split(b"\0"):
+            if not child:
+                continue
+            child_metadata, child_separator, raw_child_path = child.partition(b"\t")
+            if not child_separator or len(child_metadata.split()) != 3:
+                return None
+            child_path = raw_child_path.decode("utf-8", errors="surrogateescape")
+            if child_path != "workflow-expectations.json":
+                inputs.add(f"policy/{child_path}")
+    return sorted(inputs)
 
 
 def workflow_content_identity(repo_root: Path, sha: str) -> dict[str, Any] | None:
@@ -335,6 +306,21 @@ def _run_matches_pull_request(run: dict[str, Any], pull_request: dict[str, Any])
         ):
             return True
     return False
+
+
+def _workflow_run_order_key(run: dict[str, Any]) -> tuple[int, int] | None:
+    run_number = run.get("run_number")
+    run_attempt = run.get("run_attempt")
+    if (
+        not isinstance(run_number, int)
+        or isinstance(run_number, bool)
+        or run_number < 1
+        or not isinstance(run_attempt, int)
+        or isinstance(run_attempt, bool)
+        or run_attempt < 1
+    ):
+        return None
+    return run_number, run_attempt
 
 
 def merge_paginated_collection(pages: Any, key: str) -> dict[str, Any]:
@@ -1216,14 +1202,14 @@ def summarize_declared_workflow_policy(
                     failures.append(f"missing exact-source run for {path}{label}")
                     missing_workflows.append({"id": workflow_id, "name": name})
                     continue
-                matching_runs.sort(
-                    key=lambda run: (
-                        run.get("run_attempt", 0) if isinstance(run.get("run_attempt"), int) else 0,
-                        str(run.get("created_at") or ""),
-                    ),
-                    reverse=True,
-                )
-                run = matching_runs[0]
+                ordering = [
+                    (_workflow_run_order_key(run), run)
+                    for run in matching_runs
+                ]
+                if any(key is None for key, _ in ordering):
+                    evidence_unknown = True
+                    continue
+                run = max(ordering, key=lambda item: item[0])[1]
                 run_id = run["id"]
                 jobs_response = jobs_by_run.get(str(run_id), jobs_by_run.get(run_id))
                 if (
