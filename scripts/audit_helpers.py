@@ -7,13 +7,239 @@ import argparse
 import fnmatch
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
+from pathlib import PurePosixPath
 from typing import Any
+
+WORKFLOW_IDENTITY_ALGORITHM = "git-selected-inputs-sha1-v2"
+WORKFLOW_IDENTITY_ROOTS = (
+    ".github",
+    "scripts",
+    "root-files",
+    "config",
+    "schemas",
+    "tools",
+)
+WORKFLOW_IDENTITY_FILENAMES = {
+    ".editorconfig", ".flutter-version", ".fvmrc", ".go-version", ".java-version",
+    ".npmrc", ".node-version", ".nvmrc", ".python-version", ".ruby-version",
+    ".tool-versions", "actionlint.yaml", "app.json", "Cargo.lock", "Cargo.toml",
+    "compose.yaml", "compose.yml", "Dockerfile", "eas.json", "go.mod", "go.sum",
+    "gradle.properties", "gradlew", "gradlew.bat", "Makefile", "mise.toml",
+    "package-lock.json", "package.json", "Pipfile", "Pipfile.lock",
+    "pnpm-lock.yaml", "pnpm-workspace.yaml", "poetry.lock", "pyproject.toml",
+    "pytest.ini", "ruff.toml", "settings.gradle", "settings.gradle.kts",
+    "setup.cfg", "setup.py", "tox.ini", "turbo.json", "uv.lock", "yarn.lock",
+    "bun.lock", "bun.lockb", "build.gradle", "build.gradle.kts",
+}
+WORKFLOW_IDENTITY_CONFIG_PREFIXES = (
+    "app.config.", "babel.config.", "Dockerfile.", "eslint.config.", "jest.config.",
+    "metro.config.", "playwright.config.", "requirements", "tsconfig", "vitest.config.",
+)
 
 
 def _is_mapping(value: Any) -> bool:
     return isinstance(value, dict)
+
+
+def _is_workflow_identity_config(path: str) -> bool:
+    name = PurePosixPath(path).name
+    return (
+        name in WORKFLOW_IDENTITY_FILENAMES
+        or (name.startswith("requirements") and name.endswith(".txt"))
+        or (
+            any(name.startswith(prefix) for prefix in WORKFLOW_IDENTITY_CONFIG_PREFIXES)
+            and PurePosixPath(name).suffix in {".cjs", ".js", ".json", ".mjs", ".ts"}
+        )
+        or name.startswith(".eslintrc.")
+    )
+
+
+def _workflow_identity_paths(repo_root: Path, sha: str) -> list[str] | None:
+    result = subprocess.run(
+        ["git", "-C", str(repo_root), "ls-tree", "-r", "-z", "--name-only", sha],
+        check=False,
+        capture_output=True,
+    )
+    if result.returncode != 0:
+        return None
+    tracked_paths = {
+        item.decode("utf-8", errors="surrogateescape")
+        for item in result.stdout.split(b"\0")
+        if item
+    }
+    inputs = {
+        root for root in WORKFLOW_IDENTITY_ROOTS
+        if any(path == root or path.startswith(f"{root}/") for path in tracked_paths)
+    }
+    for path in tracked_paths:
+        parts = PurePosixPath(path).parts
+        if _is_workflow_identity_config(path):
+            inputs.add(path)
+        if path.startswith("policy/") and path != "policy/workflow-expectations.json":
+            inputs.add(path)
+        for index, part in enumerate(parts[:-1]):
+            if part in {"test", "tests", "__tests__", "android", "gradle"}:
+                inputs.add("/".join(parts[: index + 1]))
+    return sorted(
+        path for path in inputs
+        if not any(path.startswith(f"{root}/") for root in inputs if path != root)
+    )
+
+
+def workflow_content_identity(repo_root: Path, sha: str) -> dict[str, Any] | None:
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        return None
+    commit = subprocess.run(
+        ["git", "-C", str(repo_root), "cat-file", "-e", f"{sha}^{{commit}}"],
+        check=False,
+        capture_output=True,
+    )
+    if commit.returncode != 0:
+        return None
+    paths = _workflow_identity_paths(repo_root, sha)
+    if paths is None:
+        return None
+    inputs: list[dict[str, str | None]] = []
+    for path in paths:
+        result = subprocess.run(
+            ["git", "-C", str(repo_root), "rev-parse", "--verify", f"{sha}:{path}"],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        object_id = result.stdout.strip() if result.returncode == 0 else None
+        if object_id is not None and not re.fullmatch(r"[0-9a-f]{40}", object_id):
+            return None
+        inputs.append({"path": path, "object_id": object_id})
+    return {"algorithm": WORKFLOW_IDENTITY_ALGORITHM, "inputs": inputs}
+
+
+def pull_request_merge_identity(
+    repo_root: Path,
+    number: int,
+    base_sha: str,
+    head_sha: str,
+) -> dict[str, Any] | None:
+    if (
+        not isinstance(number, int)
+        or isinstance(number, bool)
+        or number < 1
+        or not re.fullmatch(r"[0-9a-f]{40}", base_sha)
+        or not re.fullmatch(r"[0-9a-f]{40}", head_sha)
+    ):
+        return None
+    local_ref = (
+        f"refs/audit-pr-workflow-policy/pull/{number}/{base_sha}/{head_sha}"
+    )
+    fetched = subprocess.run(
+        [
+            "git", "-C", str(repo_root), "fetch", "--no-tags",
+            "--no-write-fetch-head", "origin",
+            f"+refs/pull/{number}/merge:{local_ref}",
+        ],
+        check=False,
+        capture_output=True,
+    )
+    if fetched.returncode != 0:
+        return None
+    merge_result = subprocess.run(
+        ["git", "-C", str(repo_root), "rev-parse", "--verify", f"{local_ref}^{{commit}}"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    merge_sha = merge_result.stdout.strip()
+    if merge_result.returncode != 0 or not re.fullmatch(r"[0-9a-f]{40}", merge_sha):
+        return None
+    parents_result = subprocess.run(
+        ["git", "-C", str(repo_root), "rev-list", "--parents", "-n", "1", merge_sha],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    parents = parents_result.stdout.split()
+    if (
+        parents_result.returncode != 0
+        or parents != [merge_sha, base_sha, head_sha]
+    ):
+        return None
+    identity = workflow_content_identity(repo_root, merge_sha)
+    if identity is None:
+        return None
+    return {
+        "pull_request_number": number,
+        "base_sha": base_sha,
+        "head_sha": head_sha,
+        "merge_sha": merge_sha,
+        "workflow_identity": identity,
+    }
+
+
+def collect_pull_request_merge_identities(
+    repo_root: Path,
+    pull_requests: Any,
+    ref: str,
+    expected_sha: str,
+) -> dict[str, dict[str, Any]]:
+    sources: dict[str, dict[str, Any]] = {}
+    if not isinstance(pull_requests, list):
+        return sources
+    branch = ref.removeprefix("refs/heads/")
+    for item in pull_requests:
+        if not _is_mapping(item):
+            continue
+        base_ref = item.get("baseRefName")
+        base_sha = item.get("baseRefOid")
+        head_sha = item.get("headRefOid")
+        number = item.get("number")
+        if (
+            base_ref != branch
+            or base_sha != expected_sha
+            or not isinstance(number, int)
+            or isinstance(number, bool)
+            or not isinstance(head_sha, str)
+        ):
+            continue
+        source = pull_request_merge_identity(
+            repo_root, number, expected_sha, head_sha
+        )
+        if source is not None:
+            sources[str(number)] = source
+    return sources
+
+
+def _valid_workflow_content_identity(value: Any) -> bool:
+    if (
+        not _is_mapping(value)
+        or value.get("algorithm") != WORKFLOW_IDENTITY_ALGORITHM
+    ):
+        return False
+    inputs = value.get("inputs")
+    if not isinstance(inputs, list) or not inputs or len(inputs) > 2048:
+        return False
+    paths: list[str] = []
+    for item in inputs:
+        if not _is_mapping(item) or not isinstance(item.get("path"), str):
+            return False
+        path = item["path"]
+        if (
+            not path
+            or PurePosixPath(path).is_absolute()
+            or ".." in PurePosixPath(path).parts
+            or path in paths
+        ):
+            return False
+        object_id = item.get("object_id")
+        if object_id is not None and (
+            not isinstance(object_id, str)
+            or not re.fullmatch(r"[0-9a-f]{40}", object_id)
+        ):
+            return False
+        paths.append(path)
+    return paths == sorted(paths)
 
 
 def _has_complete_collection(response: Any, key: str) -> bool:
@@ -624,6 +850,38 @@ def summarize_exact_main_workflows(
     }
 
 
+def _authorized_pull_request_source_matches(
+    entry: dict[str, Any],
+    pull_request: dict[str, Any],
+) -> bool | None:
+    declarations = entry.get("authorized_pull_request_identities", [])
+    if not isinstance(declarations, list):
+        return None
+    by_number: dict[int, dict[str, Any]] = {}
+    for declaration in declarations:
+        if (
+            not _is_mapping(declaration)
+            or not isinstance(declaration.get("number"), int)
+            or not re.fullmatch(r"[0-9a-f]{40}", str(declaration.get("base_sha", "")))
+            or not re.fullmatch(r"[0-9a-f]{40}", str(declaration.get("head_sha", "")))
+            or not re.fullmatch(r"[0-9a-f]{40}", str(declaration.get("merge_sha", "")))
+            or not _valid_workflow_content_identity(declaration.get("workflow_identity"))
+        ):
+            return None
+        number = declaration["number"]
+        if number in by_number:
+            return None
+        by_number[number] = declaration
+    declaration = by_number.get(pull_request["number"])
+    return declaration is not None and (
+        declaration.get("base_sha") == pull_request["base_sha"]
+        and declaration.get("head_sha") == pull_request["head_sha"]
+        and declaration.get("merge_sha") == pull_request["merge_sha"]
+        and declaration.get("workflow_identity")
+        == pull_request["workflow_identity"]
+    )
+
+
 def summarize_declared_workflow_policy(
     runs_response: Any,
     jobs_by_run: Any,
@@ -634,6 +892,9 @@ def summarize_declared_workflow_policy(
     actual_ref: str,
     events: list[str],
     pull_requests: Any = None,
+    source_identity: Any = None,
+    pull_request_sources: Any = None,
+    pull_requests_complete: bool = True,
 ) -> dict[str, Any]:
     unknown = {
         "status": "UNKNOWN",
@@ -689,8 +950,15 @@ def summarize_declared_workflow_policy(
     for event in events:
         target_pull_requests: list[dict[str, Any]] = []
         stale_pull_requests: list[int] = []
+        unknown_pr_source = False
         if event == "pull_request":
             branch = actual_ref.removeprefix("refs/heads/")
+            if pull_requests_complete is not True:
+                event_results[event] = {
+                    "status": "UNKNOWN",
+                    "reason": "open pull request inventory is incomplete",
+                }
+                continue
             if not isinstance(pull_requests, list):
                 event_results[event] = {
                     "status": "UNKNOWN",
@@ -719,6 +987,7 @@ def summarize_declared_workflow_policy(
                 number = item.get("number")
                 if (
                     not isinstance(number, int)
+                    or isinstance(number, bool)
                     or not isinstance(base_sha, str)
                     or not isinstance(head_ref, str)
                     or not isinstance(head_sha, str)
@@ -742,6 +1011,24 @@ def summarize_declared_workflow_policy(
                 })
             if event in event_results:
                 continue
+            sources_by_number = (
+                pull_request_sources if _is_mapping(pull_request_sources) else {}
+            )
+            for target_pr in target_pull_requests:
+                source = sources_by_number.get(str(target_pr["number"]))
+                if (
+                    not _is_mapping(source)
+                    or source.get("pull_request_number") != target_pr["number"]
+                    or source.get("base_sha") != target_pr["base_sha"]
+                    or source.get("head_sha") != target_pr["head_sha"]
+                    or not isinstance(source.get("merge_sha"), str)
+                    or not re.fullmatch(r"[0-9a-f]{40}", source["merge_sha"])
+                    or not _valid_workflow_content_identity(source.get("workflow_identity"))
+                ):
+                    unknown_pr_source = True
+                    continue
+                target_pr["merge_sha"] = source["merge_sha"]
+                target_pr["workflow_identity"] = source["workflow_identity"]
             if not target_pull_requests:
                 if stale_pull_requests:
                     event_results[event] = {
@@ -772,10 +1059,16 @@ def summarize_declared_workflow_policy(
                 "reason": "policy key is missing",
             }
             continue
-        if entry.get("source_sha") != expected_sha:
+        if not _valid_workflow_content_identity(source_identity):
             event_results[event] = {
                 "status": "UNKNOWN",
-                "reason": "policy source SHA does not match the audited branch SHA",
+                "reason": "workflow source-content identity is unavailable or invalid",
+            }
+            continue
+        if entry.get("workflow_identity") != source_identity:
+            event_results[event] = {
+                "status": "UNKNOWN",
+                "reason": "workflow content or referenced-input identity differs from policy",
             }
             continue
         source_status = entry.get("source_status")
@@ -798,12 +1091,27 @@ def summarize_declared_workflow_policy(
                     and run.get("event") == event
                 ]
             event_results[event] = {
-                "status": "FAILED" if exact else "SKIPPED",
+                "status": "FAILED" if exact else "UNKNOWN" if unknown_pr_source else "SKIPPED",
                 "reason": (
                     "workflow run exists for a source-confirmed inapplicable key"
                     if exact
+                    else "pull-request merge-source identity is incomplete"
+                    if unknown_pr_source
                     else "source policy establishes no applicable workflow"
                 ),
+                "pull_request_sources": [
+                    {
+                        "number": item["number"],
+                        "base_sha": item["base_sha"],
+                        "head_sha": item["head_sha"],
+                        **(
+                            {"merge_sha": item["merge_sha"]}
+                            if isinstance(item.get("merge_sha"), str)
+                            else {}
+                        ),
+                    }
+                    for item in target_pull_requests
+                ],
             }
             continue
         if source_status != "established":
@@ -834,7 +1142,21 @@ def summarize_declared_workflow_policy(
                 continue
 
         failures: list[str] = []
-        evidence_unknown = bool(stale_pull_requests)
+        evidence_unknown = bool(stale_pull_requests) or unknown_pr_source
+        if event == "pull_request":
+            for target_pr in target_pull_requests:
+                if "workflow_identity" not in target_pr:
+                    continue
+                if target_pr["workflow_identity"] == source_identity:
+                    continue
+                authorized = _authorized_pull_request_source_matches(entry, target_pr)
+                if authorized is None:
+                    evidence_unknown = True
+                elif not authorized:
+                    failures.append(
+                        "tested workflow/input identity differs from the target branch "
+                        f"and is not authorized for PR #{target_pr['number']}"
+                    )
         seen_workflow_ids: set[int] = set()
         for expected_workflow in expected:
             if not _is_mapping(expected_workflow):
@@ -925,6 +1247,11 @@ def summarize_declared_workflow_policy(
                         "name": job["name"],
                         "status": job["status"],
                         "conclusion": job.get("conclusion"),
+                        **(
+                            {"run_attempt": job["run_attempt"]}
+                            if "run_attempt" in job
+                            else {}
+                        ),
                     })
                 result_run = {
                     "id": run_id,
@@ -938,6 +1265,25 @@ def summarize_declared_workflow_policy(
                 }
                 if target_pr is not None:
                     result_run["pull_request_number"] = target_pr["number"]
+                    result_run["merge_sha"] = target_pr.get("merge_sha")
+                    run_attempt = run.get("run_attempt")
+                    result_run["run_attempt"] = run_attempt
+                    if (
+                        not isinstance(run_attempt, int)
+                        or isinstance(run_attempt, bool)
+                        or run_attempt < 1
+                        or any(
+                            not isinstance(job.get("run_attempt"), int)
+                            or isinstance(job.get("run_attempt"), bool)
+                            or job.get("run_attempt") != run_attempt
+                            for job in jobs
+                        )
+                    ):
+                        result_run["attempt_binding"] = "unresolved"
+                        evidence_unknown = True
+                        result_runs.append(result_run)
+                        continue
+                    result_run["attempt_binding"] = "current"
                 result_runs.append(result_run)
                 if evidence_unknown:
                     continue
@@ -991,6 +1337,21 @@ def summarize_declared_workflow_policy(
                 else "declared workflow/job policy satisfied"
             ),
             **({"stale_pull_requests": stale_pull_requests} if stale_pull_requests else {}),
+            **({
+                "pull_request_sources": [
+                    {
+                        "number": item["number"],
+                        "base_sha": item["base_sha"],
+                        "head_sha": item["head_sha"],
+                        **(
+                            {"merge_sha": item["merge_sha"]}
+                            if isinstance(item.get("merge_sha"), str)
+                            else {}
+                        ),
+                    }
+                    for item in target_pull_requests
+                ]
+            } if event == "pull_request" else {}),
         }
 
     statuses = [result["status"] for result in event_results.values()]
@@ -1028,11 +1389,14 @@ def merge_workflow_jobs(
     jobs = []
     for job in response["jobs"]:
         if _is_mapping(job):
-            jobs.append({
+            normalized_job: dict[str, Any] = {
                 "name": job.get("name") or "UNKNOWN",
                 "status": job.get("status") or "UNKNOWN",
                 "conclusion": job.get("conclusion"),
-            })
+            }
+            if "run_attempt" in job:
+                normalized_job["run_attempt"] = job.get("run_attempt")
+            jobs.append(normalized_job)
     existing[str(run_id)] = {
         "total_count": response.get("total_count"),
         "jobs": jobs,
@@ -1056,6 +1420,7 @@ def main() -> int:
     parser.add_argument("--collection", choices=("check_runs", "workflow_runs", "workflows", "jobs"))
     parser.add_argument("--policy-file")
     parser.add_argument("--owner-repo")
+    parser.add_argument("--repo-root")
     parser.add_argument("--ref", default="refs/heads/main")
     parser.add_argument("--events", nargs="+", choices=("push", "pull_request", "workflow_dispatch"), default=["push", "workflow_dispatch"])
     args = parser.parse_args()
@@ -1116,8 +1481,8 @@ def main() -> int:
             data.get("inventory") if _is_mapping(data) else None,
         )
     elif args.kind == "policy-workflows":
-        if not args.policy_file or not args.owner_repo:
-            parser.error("policy-workflows requires --policy-file and --owner-repo")
+        if not args.policy_file or not args.owner_repo or not args.repo_root:
+            parser.error("policy-workflows requires --policy-file, --owner-repo, and --repo-root")
         try:
             policy = json.loads(Path(args.policy_file).read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
@@ -1128,6 +1493,15 @@ def main() -> int:
                 jobs_by_run = json.loads(Path(args.jobs_file).read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError):
                 jobs_by_run = None
+        pull_requests = data.get("pull_requests") if _is_mapping(data) else None
+        pull_requests_complete = (
+            data.get("pull_requests_complete") is True
+            if _is_mapping(data)
+            else False
+        )
+        pull_request_sources = collect_pull_request_merge_identities(
+            Path(args.repo_root), pull_requests, args.ref, args.expected_sha
+        ) if "pull_request" in args.events and pull_requests_complete else {}
         result = summarize_declared_workflow_policy(
             data.get("runs") if _is_mapping(data) else None,
             jobs_by_run,
@@ -1137,7 +1511,10 @@ def main() -> int:
             args.owner_repo,
             args.ref,
             args.events,
-            data.get("pull_requests") if _is_mapping(data) else None,
+            pull_requests,
+            workflow_content_identity(Path(args.repo_root), args.expected_sha),
+            pull_request_sources,
+            pull_requests_complete,
         )
     else:
         result = summarize_exact_main_workflows(
