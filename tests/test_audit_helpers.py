@@ -8,8 +8,8 @@ import unittest
 from pathlib import Path
 
 from scripts.audit_helpers import (
-    WORKFLOW_IDENTITY_INPUTS,
     merge_paginated_collection,
+    merge_workflow_jobs,
     summarize_branch_governance,
     summarize_commit_checks,
     summarize_declared_workflow_policy,
@@ -19,12 +19,13 @@ from scripts.audit_helpers import (
 )
 
 WORKFLOW_IDENTITY = {
-    "algorithm": "git-object-sha1",
+    "algorithm": "git-selected-inputs-sha1-v2",
     "inputs": [
-        {"path": path, "object_id": f"{index + 1:040x}"}
-        for index, path in enumerate(WORKFLOW_IDENTITY_INPUTS)
+        {"path": ".github", "object_id": "4" * 40},
+        {"path": "tests", "object_id": "5" * 40},
     ],
 }
+MERGE_SHA = "9" * 40
 
 
 class AuditHelperTests(unittest.TestCase):
@@ -206,6 +207,13 @@ class AuditHelperTests(unittest.TestCase):
             "headRefName": "integration/mobile",
             "headRefOid": head_sha,
         }]
+        pull_request_sources = {"15": {
+            "pull_request_number": 15,
+            "base_sha": base_sha,
+            "head_sha": head_sha,
+            "merge_sha": MERGE_SHA,
+            "workflow_identity": WORKFLOW_IDENTITY,
+        }}
 
         result = summarize_declared_workflow_policy(
             runs,
@@ -213,6 +221,7 @@ class AuditHelperTests(unittest.TestCase):
                 "name": "quality",
                 "status": "completed",
                 "conclusion": "success",
+                "run_attempt": 1,
             }]}},
             base_sha,
             workflows,
@@ -222,6 +231,7 @@ class AuditHelperTests(unittest.TestCase):
             ["pull_request"],
             pull_requests,
             WORKFLOW_IDENTITY,
+            pull_request_sources,
         )
 
         self.assertEqual(result["status"], "PASSED")
@@ -240,6 +250,7 @@ class AuditHelperTests(unittest.TestCase):
                 "name": "quality",
                 "status": "completed",
                 "conclusion": "success",
+                "run_attempt": 1,
             }]}},
             base_sha,
             workflows,
@@ -249,6 +260,7 @@ class AuditHelperTests(unittest.TestCase):
             ["pull_request"],
             [*pull_requests, stale_pr],
             WORKFLOW_IDENTITY,
+            pull_request_sources,
         )
         self.assertEqual(with_stale_base["status"], "UNKNOWN")
         self.assertEqual(with_stale_base["runs"][0]["pull_request_number"], 15)
@@ -256,6 +268,143 @@ class AuditHelperTests(unittest.TestCase):
             with_stale_base["event_results"]["pull_request"]["stale_pull_requests"],
             [11],
         )
+
+    def test_pull_request_policy_requires_exact_authorized_merge_source(self) -> None:
+        base_sha = "1" * 40
+        head_sha = "2" * 40
+        pull_requests = [{
+            "number": 15,
+            "baseRefName": "develop",
+            "baseRefOid": base_sha,
+            "headRefName": "integration/mobile",
+            "headRefOid": head_sha,
+        }]
+        changed_identity = {
+            **WORKFLOW_IDENTITY,
+            "inputs": [
+                {**item, "object_id": "f" * 40}
+                if item["path"] == ".github"
+                else item
+                for item in WORKFLOW_IDENTITY["inputs"]
+            ],
+        }
+        sources = {"15": {
+            "pull_request_number": 15,
+            "base_sha": base_sha,
+            "head_sha": head_sha,
+            "merge_sha": MERGE_SHA,
+            "workflow_identity": changed_identity,
+        }}
+        policy = {"entries": [{
+            "owner_repo": "unduguvero/uvse-mobile",
+            "ref": "refs/heads/develop",
+            "event": "pull_request",
+            "source_status": "established",
+            "workflow_identity": WORKFLOW_IDENTITY,
+            "workflows": [{
+                "path": ".github/workflows/mobile-ci.yml",
+                "name": "Mobile CI",
+                "jobs": ["quality"],
+                "conditional_jobs": [],
+            }],
+        }]}
+        runs = {"total_count": 1, "workflow_runs": [{
+            "id": 25,
+            "workflow_id": 7,
+            "head_branch": "integration/mobile",
+            "head_sha": head_sha,
+            "event": "pull_request",
+            "status": "completed",
+            "conclusion": "success",
+            "run_attempt": 1,
+            "pull_requests": [{
+                "number": 15,
+                "base": {"ref": "develop", "sha": base_sha},
+                "head": {"ref": "integration/mobile", "sha": head_sha},
+            }],
+        }]}
+        workflows = {"total_count": 1, "workflows": [{
+            "id": 7,
+            "path": ".github/workflows/mobile-ci.yml",
+            "name": "Mobile CI",
+            "state": "active",
+        }]}
+        jobs = {25: {"total_count": 1, "jobs": [{
+            "name": "quality",
+            "status": "completed",
+            "conclusion": "success",
+            "run_attempt": 1,
+        }]}}
+        args = (
+            runs,
+            jobs,
+            base_sha,
+            workflows,
+            policy,
+            "unduguvero/uvse-mobile",
+            "refs/heads/develop",
+            ["pull_request"],
+            pull_requests,
+            WORKFLOW_IDENTITY,
+        )
+
+        rejected = summarize_declared_workflow_policy(
+            *args,
+            sources,
+        )
+        self.assertEqual(rejected["status"], "FAILED")
+
+        policy["entries"][0]["authorized_pull_request_identities"] = [{
+            "number": 15,
+            "base_sha": base_sha,
+            "head_sha": head_sha,
+            "merge_sha": MERGE_SHA,
+            "workflow_identity": changed_identity,
+        }]
+        authorized = summarize_declared_workflow_policy(
+            *args,
+            sources,
+        )
+        self.assertEqual(authorized["status"], "PASSED")
+
+        mismatched_attempt = summarize_declared_workflow_policy(
+            runs,
+            {25: {"total_count": 1, "jobs": [{
+                "name": "quality",
+                "status": "completed",
+                "conclusion": "success",
+                "run_attempt": 0,
+            }]}},
+            base_sha,
+            workflows,
+            policy,
+            "unduguvero/uvse-mobile",
+            "refs/heads/develop",
+            ["pull_request"],
+            pull_requests,
+            WORKFLOW_IDENTITY,
+            sources,
+        )
+        self.assertEqual(mismatched_attempt["status"], "UNKNOWN")
+        self.assertEqual(
+            mismatched_attempt["runs"][0]["attempt_binding"],
+            "unresolved",
+        )
+
+        jobs[25]["jobs"][0]["run_attempt"] = True
+        boolean_attempt = summarize_declared_workflow_policy(
+            *args,
+            sources,
+        )
+        self.assertEqual(boolean_attempt["status"], "UNKNOWN")
+        jobs[25]["jobs"][0]["run_attempt"] = 1
+
+        sources["15"]["head_sha"] = "8" * 40
+        unavailable = summarize_declared_workflow_policy(
+            *args,
+            sources,
+        )
+        self.assertEqual(unavailable["status"], "UNKNOWN")
 
     def test_pull_request_policy_is_unknown_without_base_evidence_and_skipped_without_prs(self) -> None:
         sha = "3" * 40
@@ -285,9 +434,16 @@ class AuditHelperTests(unittest.TestCase):
             "refs/heads/staging", ["pull_request"], [],
             WORKFLOW_IDENTITY,
         )
+        incomplete_inventory = summarize_declared_workflow_policy(
+            runs, {}, sha, workflows, policy, "unduguvero/uvse",
+            "refs/heads/staging", ["pull_request"], [],
+            WORKFLOW_IDENTITY,
+            pull_requests_complete=False,
+        )
 
         self.assertEqual(unavailable["status"], "UNKNOWN")
         self.assertEqual(no_prs["status"], "SKIPPED")
+        self.assertEqual(incomplete_inventory["status"], "UNKNOWN")
 
     def test_applicable_workflow_dispatch_without_a_dispatch_run_is_skipped(self) -> None:
         sha = "4" * 40
@@ -434,6 +590,32 @@ class AuditHelperTests(unittest.TestCase):
                 {"name", "status", "conclusion"},
             )
             self.assertNotIn("private-job-url", jobs_file.read_text(encoding="utf-8"))
+
+    def test_merge_workflow_jobs_preserves_attempt_identity(self) -> None:
+        result = merge_workflow_jobs(
+            {},
+            {
+                "total_count": 1,
+                "jobs": [{
+                    "id": 8,
+                    "name": "verify",
+                    "status": "completed",
+                    "conclusion": "success",
+                    "run_attempt": 2,
+                }],
+            },
+            42,
+        )
+
+        self.assertEqual(
+            result["42"]["jobs"],
+            [{
+                "name": "verify",
+                "status": "completed",
+                "conclusion": "success",
+                "run_attempt": 2,
+            }],
+        )
 
     def test_large_workflow_runs_response_is_read_from_stdin(self) -> None:
         helper = Path(__file__).resolve().parents[1] / "scripts" / "audit_helpers.py"

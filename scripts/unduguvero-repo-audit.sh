@@ -409,7 +409,7 @@ PY
           printf '{}\n' >"$audit_jobs_file"
           while IFS= read -r run_id; do
             [[ "$run_id" =~ ^[0-9]+$ ]] || continue
-            job_pages_raw="$(github_call api --paginate --slurp "repos/unduguvero/$repo/actions/runs/$run_id/jobs?per_page=100" || true)"
+            job_pages_raw="$(github_call api --paginate --slurp "repos/unduguvero/$repo/actions/runs/$run_id/jobs?per_page=100&filter=latest" || true)"
             jobs_raw="$(printf '%s' "$job_pages_raw" | python3 "$audit_helpers" merge-pages --collection jobs)"
             printf '%s' "$jobs_raw" | python3 "$audit_helpers" merge-jobs --run-id "$run_id" --jobs-file "$audit_jobs_file" >/dev/null
           done <<<"$run_ids"
@@ -426,14 +426,16 @@ PY
           audit_jobs_file=""
           record_governance_summary exact_main_workflows "exact-main workflow runs and jobs" "$workflows_summary"
 
-          pr_inventory_raw="$(github_call pr list -R "unduguvero/$repo" --state open --limit 100 \
+          pr_inventory_raw="$(github_call pr list -R "unduguvero/$repo" --state open --limit 1000 \
             --json number,baseRefName,baseRefOid,headRefName,headRefOid || true)"
           pr_runs='[]'
           pr_collection_complete=true
-          if ! jq -e 'type == "array" and all(.[]; (.number | type == "number") and
+          pr_inventory_complete=true
+          if ! jq -e 'type == "array" and length < 1000 and all(.[]; (.number | type == "number") and
             (.baseRefName | type == "string") and (.baseRefOid | type == "string") and
             (.headRefName | type == "string") and (.headRefOid | type == "string"))' \
             <<<"$pr_inventory_raw" >/dev/null 2>&1; then
+            pr_inventory_complete=false
             pr_collection_complete=false
           else
             while IFS= read -r head_sha; do
@@ -461,14 +463,15 @@ PY
           while IFS= read -r run_id; do
             [[ "$run_id" =~ ^[0-9]+$ ]] || continue
             job_pages_raw="$(github_call api --paginate --slurp \
-              "repos/unduguvero/$repo/actions/runs/$run_id/jobs?per_page=100" || true)"
+              "repos/unduguvero/$repo/actions/runs/$run_id/jobs?per_page=100&filter=latest" || true)"
             jobs_raw="$(printf '%s' "$job_pages_raw" |
               python3 "$audit_helpers" merge-pages --collection jobs)"
             printf '%s' "$jobs_raw" | python3 "$audit_helpers" merge-jobs \
               --run-id "$run_id" --jobs-file "$audit_jobs_file" >/dev/null
           done < <(jq -r '.[].id | select(type == "number")' <<<"$pr_runs")
           pr_workflows_payload="$(combine_github_json runs "$pr_runs_response" \
-            inventory "$workflows_inventory_raw" pull_requests "$pr_inventory_raw")"
+            inventory "$workflows_inventory_raw" pull_requests "$pr_inventory_raw" \
+            pull_requests_complete "$pr_inventory_complete")"
           for branch in main develop staging; do
             branch_sha="$(github_call api "repos/unduguvero/$repo/branches/$branch" --jq '.commit.sha' || true)"
             if [[ ! "$branch_sha" =~ ^[0-9a-f]{40}$ ]]; then
