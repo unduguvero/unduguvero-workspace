@@ -14,7 +14,7 @@ The committed `.github/solo-governance.json` lists the exact argv commands. The 
 
 ## Required product CI
 
-All entries below are observed GitHub Actions `pull_request` jobs. The policy requires the exact current PR test-merge SHA and checks that the named job/check belongs to the latest matching workflow attempt. Missing, skipped, failed or stale checks block preflight.
+All entries below are observed GitHub Actions `pull_request` jobs. GitHub associates these check runs with the PR head; for `ref=merge`, preflight separately verifies that the current synthetic test-merge commit has exactly the ordered parents `[current base, current head]`. It also binds the named job/check to the latest matching workflow attempt. Missing, skipped, failed or stale checks block preflight.
 
 | Target branch | Required workflow jobs |
 | --- | --- |

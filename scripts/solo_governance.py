@@ -384,13 +384,37 @@ def required_specs(policy, base):
 
 
 def check_latest_product_evidence(api, repo, pr, specs):
-    results, checks_cache, runs_cache, jobs_cache = [], {}, {}, {}
+    results, checks_cache, runs_cache, jobs_cache, merge_cache = [], {}, {}, {}, {}
     for spec in specs:
         sha = pr["head"]["sha"] if spec["ref"] == "head" else pr.get("merge_commit_sha")
         if not isinstance(sha, str) or not OID.fullmatch(sha):
             results.append({**spec, "status": "UNKNOWN", "reason": "No current test-merge SHA."})
             continue
         run_head = pr["head"]["sha"] if spec["event"] == "pull_request" else sha
+        check_sha = run_head if spec["event"] == "pull_request" else sha
+        if spec["ref"] == "merge" and spec["event"] == "pull_request":
+            merge_key = (sha, pr["base"]["sha"], pr["head"]["sha"])
+            if merge_key not in merge_cache:
+                merge = api.get(f"repos/{repo}/commits/{sha}")
+                parents = [parent.get("sha") for parent in merge.get("parents", [])]
+                merge_cache[merge_key] = (
+                    merge.get("sha") == sha
+                    and parents == [pr["base"]["sha"], pr["head"]["sha"]]
+                )
+            if not merge_cache[merge_key]:
+                results.append(
+                    {
+                        **spec,
+                        "sha": sha,
+                        "check_sha": check_sha,
+                        "status": "UNKNOWN",
+                        "reason": (
+                            "Current test-merge commit does not have the exact ordered "
+                            "parents [base, head]."
+                        ),
+                    }
+                )
+                continue
         run_key = (spec["workflow_path"], spec["event"], run_head)
         if run_key not in runs_cache:
             filename = quote(spec["workflow_path"].split("/")[-1], safe="")
@@ -425,6 +449,7 @@ def check_latest_product_evidence(api, repo, pr, specs):
         evidence = {
             **spec,
             "sha": sha,
+            "check_sha": check_sha,
             "run_id": latest["id"],
             "run_attempt": latest.get("run_attempt"),
             "run_url": latest.get("html_url"),
@@ -486,14 +511,14 @@ def check_latest_product_evidence(api, repo, pr, specs):
                 }
             )
             continue
-        if sha not in checks_cache:
-            checks_cache[sha] = api.pages(
-                f"repos/{repo}/commits/{sha}/check-runs?filter=all", "check_runs"
+        if check_sha not in checks_cache:
+            checks_cache[check_sha] = api.pages(
+                f"repos/{repo}/commits/{check_sha}/check-runs?filter=all", "check_runs"
             )
         matches = []
-        for c in checks_cache[sha]:
+        for c in checks_cache[check_sha]:
             if (
-                c.get("head_sha") != sha
+                c.get("head_sha") != check_sha
                 or c.get("name") != spec["name"]
                 or c.get("app", {}).get("slug") != "github-actions"
             ):
