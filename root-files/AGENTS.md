@@ -1,6 +1,6 @@
 # Undugu Vero workspace agent contract
 
-**Workspace:** the parent directory containing the seven product repositories. These rules coordinate independent Git repositories; repository-local `AGENTS.md` files supply the technical details and take precedence within their repository.
+**Workspace:** the parent directory containing the eight product repositories. These rules coordinate independent Git repositories; repository-local `AGENTS.md` files supply the technical details and take precedence within their repository.
 
 ## Repositories and ownership
 
