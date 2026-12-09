@@ -12,8 +12,9 @@ MOBILE_DIR := $(ROOT)/uvse-mobile
 NATIVEKIT_DIR := $(ROOT)/uvse-nativekit
 SURFACEKIT_DIR := $(ROOT)/uvse-surfacekit
 TOKENS_DIR := $(ROOT)/uvse-design-tokens
+SITE_DIR := $(ROOT)/uvse-site
 HUB_DIR := $(ROOT)/uvse
-SOURCE_REPOS := uvse-api uvse-design-tokens uvse-mobile uvse-nativekit uvse-surfacekit uvse-web
+SOURCE_REPOS := uvse-api uvse-design-tokens uvse-mobile uvse-nativekit uvse-surfacekit uvse-web uvse-site
 ALL_REPOS := $(SOURCE_REPOS) uvse
 AUTH_REPOS := $(ALL_REPOS) unduguvero-workspace
 GRAPH_REPOS := $(AUTH_REPOS)
@@ -25,21 +26,21 @@ ANDROID := UVSE_WORKSPACE_ROOT="$(ROOT)" bash "$(MANAGEMENT_DIR)/root-files/scri
 CI_BUDGET_DIR ?= $(abspath $(HOME)/Projects/naneware-infrastructure)
 API_DISPOSABLE_DB := uvse_foundation_test
 
-.PHONY: help doctor workspace-doctor auth-check workspace-config-check workspace-stale-check workspace-restore-check workspace-restore-apply workspace-audit-offline workspace-audit-fetch workspace-isolation-check workspace-sync-check status workspace-status workspace-fetch api api-check api-test verify-api verify-api-pg check-fast test-unit test-affected test-failed test-postgres test-migrations test-full benchmark-tests verify-release ci-budget web web-check verify-web client admin mobile-check verify-mobile verify-mobile-admin verify-mobile-client verify-mobile-shared verify-mobile-affected verify-mobile-full nativekit nativekit-build nativekit-check verify-nativekit verify-surfacekit verify-tokens verify-all-safe android-doctor android-devices android-reverse android-prebuild-client android-prebuild-admin android-client android-admin android-apk-client android-apk-admin metro-client metro-admin screenshot git-status graph-register graph-check graph-update graph-impact docs-check readiness-report
+.PHONY: help doctor workspace-doctor auth-check workspace-config-check workspace-stale-check workspace-restore-check workspace-restore-apply workspace-audit-offline workspace-audit-fetch workspace-isolation-check workspace-sync-check status workspace-status workspace-fetch api api-check api-test verify-api verify-api-pg check-fast test-unit test-affected test-failed test-postgres test-migrations test-full benchmark-tests verify-release ci-budget web web-check verify-web site-dev site-check site-lint site-typecheck site-build client admin mobile-check verify-mobile verify-mobile-admin verify-mobile-client verify-mobile-shared verify-mobile-affected verify-mobile-full nativekit nativekit-build nativekit-check verify-nativekit verify-surfacekit verify-tokens verify-all-safe android-doctor android-devices android-reverse android-prebuild-client android-prebuild-admin android-client android-admin android-apk-client android-apk-admin metro-client metro-admin screenshot git-status graph-register graph-check graph-update graph-impact docs-check readiness-report
 
 help:
 	@printf '%s\n' \
-	  'Undugu Vero workspace — seven independent repositories; no command merges or deploys' \
+	  'Undugu Vero workspace — eight product repositories; no command merges or deploys' \
 	  '' \
 	  'WORKSPACE' \
 	  '  make workspace-status          Local branch, SHA, tracking and toolchain pins; no fetch' \
-	  '  make workspace-doctor          Check seven product checkouts, the management sibling and toolchain pins' \
-	  '  make auth-check                Verify gh-unduguvero account and all eight repositories' \
+	  '  make workspace-doctor          Check eight product checkouts, the management sibling and toolchain pins' \
+	  '  make auth-check                Verify gh-unduguvero account and all nine repositories' \
 	  '  make workspace-config-check    Compare parent files with unduguvero-workspace root-files' \
 	  '  make workspace-stale-check     Scan active config and private scripts; print paths only' \
 	  '  make workspace-restore-check  Check missing/conflicting approved root files' \
 	  '  make workspace-restore-apply  Restore only missing approved root files' \
-	  '  make workspace-audit-offline Local-only eight-repository audit' \
+	  '  make workspace-audit-offline Local-only nine-repository audit' \
 	  '  make workspace-isolation-check Report GitHub and local resource conflicts' \
 	  '  make workspace-fetch CONFIRM_FETCH=yes  Fetch refs only; no pull, merge or reset' \
 	  '  make graph-check               Show registered active repositories and graph freshness' \
@@ -68,6 +69,8 @@ help:
 	  '  make verify-surfacekit          Optional web-library checks; not a mobile launch gate' \
 	  '  make verify-tokens              Optional design-token package checks' \
 	  '  make verify-web                 Optional web checks; no Sanity writes or deployment' \
+	  '  make site-dev                   Start the title-only site locally' \
+	  '  make site-check                 Run site lint, typecheck and production build' \
 	  '  make verify-all-safe             Sequential, non-provider baseline checks' \
 	  '' \
 	  'ANDROID DEVICE' \
@@ -330,6 +333,20 @@ verify-web:
 	$(WORKSPACE_PNPM) build
 
 web-check: verify-web
+
+site-dev:
+	cd '$(SITE_DIR)' && exec $(WORKSPACE_PNPM) dev
+
+site-lint:
+	cd '$(SITE_DIR)' && $(WORKSPACE_PNPM) lint
+
+site-typecheck:
+	cd '$(SITE_DIR)' && $(WORKSPACE_PNPM) typecheck
+
+site-build:
+	cd '$(SITE_DIR)' && $(WORKSPACE_PNPM) build
+
+site-check: site-lint site-typecheck site-build
 
 client:
 	$(ANDROID) metro-client
