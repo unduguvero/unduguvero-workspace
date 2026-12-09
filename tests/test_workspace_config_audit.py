@@ -201,6 +201,25 @@ class WorkspaceConfigAuditTests(unittest.TestCase):
             self.assertIn("_local/runtime/config.sh", labels)
             self.assertFalse(any("workspace-migration-backups" in label for label in labels))
 
+    def test_active_reference_scan_includes_uvse_site_sources_and_workflow(self) -> None:
+        from workspace_config_audit import active_reference_paths
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            site = root / "uvse-site"
+            (site / ".github" / "workflows").mkdir(parents=True)
+            for name in ("README.md", "package.json", ".nvmrc"):
+                (site / name).write_text("active site configuration\n")
+            workflow = site / ".github" / "workflows" / "site-ci.yml"
+            workflow.write_text("name: Site CI\n")
+
+            labels = {label for label, _ in active_reference_paths(root)}
+
+            self.assertIn("uvse-site/README.md", labels)
+            self.assertIn("uvse-site/package.json", labels)
+            self.assertIn("uvse-site/.nvmrc", labels)
+            self.assertIn("uvse-site/.github/workflows/site-ci.yml", labels)
+
 
 if __name__ == "__main__":
     unittest.main()
