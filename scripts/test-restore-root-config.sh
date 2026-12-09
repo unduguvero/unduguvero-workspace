@@ -36,12 +36,12 @@ test_symlinks() {
 test_nested_git() {
   local root="$tmp/nested"
   local repo
-  for repo in uvse uvse-api uvse-web uvse-mobile uvse-nativekit uvse-surfacekit uvse-design-tokens; do
+  for repo in uvse uvse-api uvse-web uvse-mobile uvse-nativekit uvse-surfacekit uvse-design-tokens uvse-site; do
     mkdir -p "$root/$repo/.git"
   done
   "$management_repo/scripts/restore-root-config.sh" --apply --workspace-root "$root" >/dev/null
   [[ -f "$root/AGENTS.md" ]]
-  for repo in uvse uvse-api uvse-web uvse-mobile uvse-nativekit uvse-surfacekit uvse-design-tokens; do
+  for repo in uvse uvse-api uvse-web uvse-mobile uvse-nativekit uvse-surfacekit uvse-design-tokens uvse-site; do
     [[ -z "$(find "$root/$repo" -type f -print -quit)" ]]
   done
 }
