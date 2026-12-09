@@ -54,6 +54,7 @@ jobs:
               "uvse-nativekit",
               "uvse-surfacekit",
               "uvse-design-tokens",
+              "uvse-site",
               "unduguvero-workspace",
           }
           assert set(repositories["repositories"]) == expected_repositories

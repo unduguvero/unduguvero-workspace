@@ -82,6 +82,7 @@ class FakeAPI:
             }
         ]
         self.comparison = "ahead"
+        self.merge = {"sha": M, "parents": [{"sha": B}, {"sha": H}]}
         self.pr_reads = 0
         self.change_head = False
         self.change_base = False
@@ -104,6 +105,8 @@ class FakeAPI:
                 "encoding": "base64",
                 "content": base64.b64encode(json.dumps(self.policy).encode()).decode(),
             }
+        if endpoint.endswith("/commits/" + M):
+            return copy.deepcopy(self.merge)
         if "/compare/" in endpoint:
             return {"status": self.comparison}
         raise AssertionError("Unexpected API read " + endpoint)
@@ -214,8 +217,25 @@ class PreflightTests(unittest.TestCase):
         api = FakeAPI()
         api.comparison = "diverged"
         api.policy["required_checks"]["develop"][0]["ref"] = "merge"
-        api.checks[0]["head_sha"] = M
-        self.assertEqual(self.result(api)["status"], "READY_FOR_OWNER_MERGE")
+        result = self.result(api)
+        self.assertEqual(result["status"], "READY_FOR_OWNER_MERGE")
+        self.assertEqual(result["checks"][0]["sha"], M)
+        self.assertEqual(result["checks"][0]["check_sha"], H)
+        self.assertIn("repos/owner/repo/commits/" + M, api.requests)
+        self.assertIn("repos/owner/repo/commits/" + H + "/check-runs?filter=all", api.requests)
+
+    def test_merge_check_requires_exact_ordered_current_parents(self):
+        for parents in ([{"sha": H}, {"sha": B}], [{"sha": B}, {"sha": "d" * 40}]):
+            with self.subTest(parents=parents):
+                api = FakeAPI()
+                api.comparison = "diverged"
+                api.policy["required_checks"]["develop"][0]["ref"] = "merge"
+                api.merge["parents"] = parents
+                result = self.result(api)
+                self.assertEqual(result["status"], "BLOCKED")
+                self.assertEqual(result["checks"][0]["status"], "UNKNOWN")
+                self.assertIn("ordered parents", result["checks"][0]["reason"])
+                self.assertFalse(any("/check-runs?" in url for url in api.requests))
 
     def test_head_or_base_race_is_not_ready(self):
         for change in ["change_head", "change_base"]:
