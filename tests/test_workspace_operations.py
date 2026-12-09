@@ -15,6 +15,26 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class WorkspaceOperationsTests(unittest.TestCase):
+    def test_site_is_a_product_repo_before_the_management_sibling(self) -> None:
+        repositories = json.loads(
+            (ROOT / "config" / "repositories.json").read_text(encoding="utf-8")
+        )["repositories"]
+
+        self.assertIn("uvse-site", repositories[:-1])
+        self.assertEqual(repositories[-1], "unduguvero-workspace")
+
+    def test_site_workspace_folder_and_tasks_are_unique(self) -> None:
+        workspace = json.loads(
+            (ROOT / "root-files" / "unduguvero.code-workspace").read_text(encoding="utf-8")
+        )
+
+        folders = [folder["name"] for folder in workspace["folders"]]
+        self.assertEqual(folders.count("uvse-site"), 1)
+
+        task_labels = [task["label"] for task in workspace["tasks"]["tasks"]]
+        for label in ("Site: lint", "Site: typecheck", "Site: build"):
+            self.assertEqual(task_labels.count(label), 1)
+
     def setUp(self) -> None:
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
@@ -178,7 +198,21 @@ elif args and args[0] == "api":
     elif endpoint == "repos/unduguvero/sample/rulesets?includes_parents=true":
         print("[]")
     elif endpoint == "repos/unduguvero/sample/actions/runs?branch=main&per_page=100":
-        respond({"total_count": 1, "workflow_runs": [{"id": 77, "workflow_id": 5, "name": "CI", "head_branch": "main", "head_sha": sha, "event": "push", "status": "completed", "conclusion": "success", "run_attempt": 1}]})
+        respond({
+            "total_count": 1,
+            "workflow_runs": [{
+                "id": 77,
+                "run_number": 1,
+                "workflow_id": 5,
+                "name": "CI",
+                "head_branch": "main",
+                "head_sha": sha,
+                "event": "push",
+                "status": "completed",
+                "conclusion": "success",
+                "run_attempt": 1,
+            }],
+        })
     elif endpoint == "repos/unduguvero/sample/actions/workflows?per_page=100":
         respond({"total_count": 1, "workflows": [{"id": 5, "path": ".github/workflows/ci.yml", "name": "CI", "state": "active"}]})
     elif endpoint == "repos/unduguvero/sample/actions/runs/77/jobs?per_page=100&filter=latest":

@@ -16,10 +16,11 @@ from scripts.audit_helpers import (
     summarize_exact_main_workflows,
     summarize_pull_requests,
     summarize_repository_metadata,
+    workflow_content_identity,
 )
 
 WORKFLOW_IDENTITY = {
-    "algorithm": "git-selected-inputs-sha1-v2",
+    "algorithm": "git-root-tree-inputs-sha1-v3",
     "inputs": [
         {"path": ".github", "object_id": "4" * 40},
         {"path": "tests", "object_id": "5" * 40},
@@ -29,6 +30,69 @@ MERGE_SHA = "9" * 40
 
 
 class AuditHelperTests(unittest.TestCase):
+    def test_workflow_identity_tracks_all_root_inputs_except_self_reference(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            repo = Path(temporary_directory)
+            (repo / ".github" / "actions" / "local").mkdir(parents=True)
+            (repo / ".github" / "actions" / "local" / "action.yml").write_text(
+                "runs:\n  using: composite\n", encoding="utf-8"
+            )
+            source_file = repo / "src" / "ci_helper.py"
+            source_file.parent.mkdir()
+            source_file.write_text("RESULT = True\n", encoding="utf-8")
+            (repo / "policy").mkdir()
+            (repo / "policy" / "workflow-expectations.json").write_text(
+                "{}\n", encoding="utf-8"
+            )
+            (repo / "policy" / "other.json").write_text("{}\n", encoding="utf-8")
+            (repo / "unlisted-config.json").write_text("{}\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+            subprocess.run(
+                ["git", "-C", str(repo), "config", "user.email", "test@example.com"],
+                check=True,
+            )
+            subprocess.run(
+                ["git", "-C", str(repo), "config", "user.name", "Test"],
+                check=True,
+            )
+            subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+            subprocess.run(
+                ["git", "-C", str(repo), "commit", "-qm", "Initial workflow inputs"],
+                check=True,
+            )
+            first_sha = subprocess.run(
+                ["git", "-C", str(repo), "rev-parse", "HEAD"],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+
+            first_identity = workflow_content_identity(repo, first_sha)
+
+            self.assertIsNotNone(first_identity)
+            paths = [item["path"] for item in first_identity["inputs"]]
+            self.assertEqual(
+                paths,
+                [".github", "policy/other.json", "src", "unlisted-config.json"],
+            )
+
+            source_file.write_text("RESULT = False\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "add", "src"], check=True)
+            subprocess.run(
+                ["git", "-C", str(repo), "commit", "-qm", "Change executed source"],
+                check=True,
+            )
+            second_sha = subprocess.run(
+                ["git", "-C", str(repo), "rev-parse", "HEAD"],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+            self.assertNotEqual(
+                first_identity,
+                workflow_content_identity(repo, second_sha),
+            )
+
     def test_declared_workflow_policy_verifies_exact_source_and_expected_jobs(self) -> None:
         sha = "a" * 40
         policy = {"entries": [{
@@ -47,6 +111,7 @@ class AuditHelperTests(unittest.TestCase):
         }]}
         runs = {"total_count": 1, "workflow_runs": [{
             "id": 14,
+            "run_number": 1,
             "workflow_id": 3,
             "head_branch": "main",
             "head_sha": sha,
@@ -82,6 +147,13 @@ class AuditHelperTests(unittest.TestCase):
         )
         self.assertEqual(failed["status"], "FAILED")
 
+        del runs["workflow_runs"][0]["run_number"]
+        missing_run_number = summarize_declared_workflow_policy(
+            runs, jobs, sha, workflows, policy, "unduguvero/uvse",
+            "refs/heads/main", ["push"], source_identity=WORKFLOW_IDENTITY,
+        )
+        self.assertEqual(missing_run_number["status"], "UNKNOWN")
+
     def test_declared_workflow_policy_fails_missing_workflow_or_job(self) -> None:
         sha = "b" * 40
         policy = {"entries": [{
@@ -99,12 +171,14 @@ class AuditHelperTests(unittest.TestCase):
         }]}
         base_runs = {"total_count": 1, "workflow_runs": [{
             "id": 15,
+            "run_number": 1,
             "workflow_id": 3,
             "head_branch": "main",
             "head_sha": sha,
             "event": "push",
             "status": "completed",
             "conclusion": "success",
+            "run_attempt": 1,
         }]}
         workflows = {"total_count": 1, "workflows": [{
             "id": 3,
@@ -181,6 +255,7 @@ class AuditHelperTests(unittest.TestCase):
         }]}
         runs = {"total_count": 1, "workflow_runs": [{
             "id": 25,
+            "run_number": 1,
             "workflow_id": 7,
             "head_branch": "integration/mobile",
             "head_sha": head_sha,
@@ -236,6 +311,51 @@ class AuditHelperTests(unittest.TestCase):
 
         self.assertEqual(result["status"], "PASSED")
         self.assertEqual(result["runs"][0]["pull_request_number"], 15)
+
+        older_rerun = {
+            **runs["workflow_runs"][0],
+            "id": 24,
+            "run_number": 6,
+            "run_attempt": 3,
+            "created_at": "2026-12-06T12:00:00Z",
+        }
+        newest_run = {
+            **runs["workflow_runs"][0],
+            "id": 26,
+            "run_number": 7,
+            "run_attempt": 1,
+            "conclusion": "failure",
+            "created_at": "2026-12-07T12:00:00Z",
+        }
+        newest_run["status"] = "completed"
+        selected_newest = summarize_declared_workflow_policy(
+            {"total_count": 2, "workflow_runs": [older_rerun, newest_run]},
+            {
+                24: {"total_count": 1, "jobs": [{
+                    "name": "quality",
+                    "status": "completed",
+                    "conclusion": "success",
+                    "run_attempt": 3,
+                }]},
+                26: {"total_count": 1, "jobs": [{
+                    "name": "quality",
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "run_attempt": 1,
+                }]},
+            },
+            base_sha,
+            workflows,
+            policy,
+            "unduguvero/uvse-mobile",
+            "refs/heads/develop",
+            ["pull_request"],
+            pull_requests,
+            WORKFLOW_IDENTITY,
+            pull_request_sources,
+        )
+        self.assertEqual(selected_newest["status"], "FAILED")
+        self.assertEqual(selected_newest["runs"][0]["id"], 26)
 
         stale_pr = {
             **pull_requests[0],
@@ -310,6 +430,7 @@ class AuditHelperTests(unittest.TestCase):
         }]}
         runs = {"total_count": 1, "workflow_runs": [{
             "id": 25,
+            "run_number": 1,
             "workflow_id": 7,
             "head_branch": "integration/mobile",
             "head_sha": head_sha,

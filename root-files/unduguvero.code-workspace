@@ -27,6 +27,10 @@
     {
       "name": "uvse-design-tokens",
       "path": "uvse-design-tokens"
+    },
+    {
+      "name": "uvse-site",
+      "path": "uvse-site"
     }
   ],
   "settings": {
@@ -239,6 +243,33 @@
         "command": "bash \"${workspaceFolder:uvse}/../unduguvero-workspace/root-files/scripts/android-device.sh\" admin",
         "options": {
           "cwd": "${workspaceFolder:uvse}"
+        },
+        "problemMatcher": []
+      },
+      {
+        "label": "Site: lint",
+        "type": "shell",
+        "command": "fnm exec --using=24.22.3 -- corepack pnpm lint",
+        "options": {
+          "cwd": "${workspaceFolder:uvse-site}"
+        },
+        "problemMatcher": []
+      },
+      {
+        "label": "Site: typecheck",
+        "type": "shell",
+        "command": "fnm exec --using=24.22.3 -- corepack pnpm typecheck",
+        "options": {
+          "cwd": "${workspaceFolder:uvse-site}"
+        },
+        "problemMatcher": []
+      },
+      {
+        "label": "Site: build",
+        "type": "shell",
+        "command": "fnm exec --using=24.22.3 -- corepack pnpm build",
+        "options": {
+          "cwd": "${workspaceFolder:uvse-site}"
         },
         "problemMatcher": []
       }
